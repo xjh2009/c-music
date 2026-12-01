@@ -8,6 +8,8 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.graphics.Bitmap;
+import android.graphics.ImageDecoder;
 import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
@@ -21,6 +23,16 @@ import android.os.SystemClock;
 import android.util.Log;
 import android.view.KeyEvent;
 
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.ByteBuffer;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+
 public final class MediaPlaybackService extends Service {
     private static final String TAG = "BMusicMedia";
     private static final String CHANNEL = "music-playback";
@@ -31,6 +43,8 @@ public final class MediaPlaybackService extends Service {
     private static final int NEXT = 4;
     private static final int SEEK = 5;
     private static final int DISMISS = 6;
+    private static final int ARTWORK_SIZE = 320;
+    private static final int ARTWORK_MAX_BYTES = 4 * 1024 * 1024;
 
     static final class Snapshot {
         final int state;
@@ -80,6 +94,11 @@ public final class MediaPlaybackService extends Service {
     private PowerManager.WakeLock playbackWakeLock;
     private PendingIntent openApp;
     private Snapshot displayed;
+    private final ExecutorService artworkLoader = Executors.newSingleThreadExecutor();
+    private Future<?> artworkTask;
+    private int artworkGeneration;
+    private String artworkSource = "";
+    private Bitmap artwork;
     private boolean foreground;
     private boolean holdingFocus;
 
@@ -191,17 +210,8 @@ public final class MediaPlaybackService extends Service {
         boolean notificationChanged = metadataChanged || displayed.state != snapshot.state
                 || displayed.canSkip != snapshot.canSkip;
         if (metadataChanged) {
-            MediaMetadata.Builder metadata = new MediaMetadata.Builder()
-                    .putString(MediaMetadata.METADATA_KEY_TITLE, snapshot.title)
-                    .putString(MediaMetadata.METADATA_KEY_ARTIST, snapshot.artist)
-                    .putString(MediaMetadata.METADATA_KEY_ALBUM, snapshot.album);
-            if (snapshot.duration > 0) {
-                metadata.putLong(MediaMetadata.METADATA_KEY_DURATION, snapshot.duration);
-            }
-            if (!snapshot.artwork.isEmpty()) {
-                metadata.putString(MediaMetadata.METADATA_KEY_ALBUM_ART_URI, snapshot.artwork);
-            }
-            session.setMetadata(metadata.build());
+            updateArtwork(snapshot.artwork);
+            publishMetadata(snapshot);
         }
 
         long actions = PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE | PlaybackState.ACTION_PLAY_PAUSE
@@ -250,6 +260,87 @@ public final class MediaPlaybackService extends Service {
         }
     }
 
+    private void publishMetadata(Snapshot snapshot) {
+        MediaMetadata.Builder metadata = new MediaMetadata.Builder()
+                .putString(MediaMetadata.METADATA_KEY_TITLE, snapshot.title)
+                .putString(MediaMetadata.METADATA_KEY_ARTIST, snapshot.artist)
+                .putString(MediaMetadata.METADATA_KEY_ALBUM, snapshot.album);
+        if (snapshot.duration > 0) {
+            metadata.putLong(MediaMetadata.METADATA_KEY_DURATION, snapshot.duration);
+        }
+        if (artwork != null) {
+            metadata.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, artwork);
+        }
+        session.setMetadata(metadata.build());
+    }
+
+    private void updateArtwork(String source) {
+        if (source.equals(artworkSource)) {
+            return;
+        }
+        artworkSource = source;
+        artwork = null;
+        int generation = ++artworkGeneration;
+        if (artworkTask != null) {
+            artworkTask.cancel(true);
+            artworkTask = null;
+        }
+        if (source.isEmpty()) {
+            return;
+        }
+        artworkTask = artworkLoader.submit(() -> {
+            Bitmap image;
+            try {
+                image = loadArtwork(source);
+            } catch (IOException | IllegalArgumentException error) {
+                if (!Thread.currentThread().isInterrupted()) {
+                    Log.d(TAG, "Unable to load album artwork");
+                }
+                return;
+            }
+            getMainExecutor().execute(() -> {
+                if (instance == this && !dismissed && generation == artworkGeneration
+                        && displayed != null && latest != null && latest.present()) {
+                    artwork = image;
+                    publishMetadata(displayed);
+                    notifications.notify(NOTIFICATION, notification(displayed));
+                }
+            });
+        });
+    }
+
+    private static Bitmap loadArtwork(String source) throws IOException {
+        URL url = new URL(source.startsWith("http://") ? "https://" + source.substring(7) : source);
+        HttpURLConnection connection = (HttpURLConnection) url.openConnection();
+        connection.setConnectTimeout(5000);
+        connection.setReadTimeout(5000);
+        byte[] encoded;
+        try (InputStream input = connection.getInputStream();
+             ByteArrayOutputStream buffer = new ByteArrayOutputStream()) {
+            byte[] block = new byte[8192];
+            for (int count; (count = input.read(block)) != -1;) {
+                if (Thread.currentThread().isInterrupted() || count > ARTWORK_MAX_BYTES - buffer.size()) {
+                    throw new IOException("Artwork download interrupted or too large");
+                }
+                buffer.write(block, 0, count);
+            }
+            encoded = buffer.toByteArray();
+        } finally {
+            connection.disconnect();
+        }
+        return ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(encoded)), (decoder, info, origin) -> {
+            decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+            int width = info.getSize().getWidth();
+            int height = info.getSize().getHeight();
+            int longest = Math.max(width, height);
+            if (longest > ARTWORK_SIZE) {
+                double scale = (double) ARTWORK_SIZE / longest;
+                decoder.setTargetSize(Math.max(1, (int) Math.round(width * scale)),
+                        Math.max(1, (int) Math.round(height * scale)));
+            }
+        });
+    }
+
     private void promote(Notification notification) {
         if (Build.VERSION.SDK_INT >= 29) {
             startForeground(NOTIFICATION, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
@@ -273,6 +364,9 @@ public final class MediaPlaybackService extends Service {
                 .setCategory(Notification.CATEGORY_TRANSPORT)
                 .setDeleteIntent(control(DISMISS))
                 .setContentIntent(openApp);
+        if (snapshot != null && snapshot.artwork.equals(artworkSource) && artwork != null) {
+            builder.setLargeIcon(artwork);
+        }
         if (canSkip) {
             builder.addAction(new Notification.Action.Builder(android.R.drawable.ic_media_previous,
                     "上一首", control(PREVIOUS)).build());
@@ -312,6 +406,7 @@ public final class MediaPlaybackService extends Service {
     @Override
     public void onDestroy() {
         instance = null;
+        artworkLoader.shutdownNow();
         releaseFocus();
         session.release();
         stopForeground(STOP_FOREGROUND_REMOVE);
