@@ -125,7 +125,8 @@ if(APPLE)
   find_package(CURL REQUIRED)
 else()
   FetchContent_Declare(curl
-    URL ${BMS_DEP_BASE}/curl/curl/releases/download/curl-8_23_0/curl-8.23.0.tar.xz
+    URL https://curl.se/download/curl-8.23.0.tar.xz
+        ${BMS_DEP_BASE}/curl/curl/releases/download/curl-8_23_0/curl-8.23.0.tar.xz
     URL_HASH SHA256=8dadd7d2536a314f982ad05a651b713f426bf7d02cc2c76cffb9796f2218e6c5
     EXCLUDE_FROM_ALL)
   FetchContent_MakeAvailable(curl)
