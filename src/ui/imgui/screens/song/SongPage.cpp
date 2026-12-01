@@ -37,12 +37,15 @@ namespace SongPage {
         constexpr float SECTION_SIZE = 16.0f;
         constexpr float LIST_GAP = 6.0f;
         constexpr float LOAD_AHEAD = 600.0f;
+        constexpr float MOBILE_COVER = 112.0f;
+        constexpr float MOBILE_HEADER = MOBILE_COVER + BUTTON_H + 14.0f;
 
         std::unordered_map<std::int64_t, MusicSearch::Song> songs;
 
         void header(const MusicSearch::Song& song, float left, float right, float y, bool blocked) {
-            MusicRows::cover(song.cover, left, y, COVER, COVER_RADIUS, Icon::MUSIC);
-            float x = left + COVER + TEXT_GAP;
+            const float cover = MainWindow::mobile ? MOBILE_COVER : COVER;
+            MusicRows::cover(song.cover, left, y, cover, COVER_RADIUS, Icon::MUSIC);
+            float x = left + cover + (MainWindow::mobile ? 14.0f : TEXT_GAP);
             float room = std::max(0.0f, right - x);
             UiRender::textLine(UiFont::fitEnd(song.name, UiFont::BOLD, TITLE_SIZE, room), x, y, TITLE_H,
                                UiTheme::textPrimary(), UiFont::BOLD, TITLE_SIZE);
@@ -75,7 +78,10 @@ namespace SongPage {
                                        lineY, LINE_H, UiTheme::textMuted(), UiFont::MEDIUM, UiWidgets::TEXT_CONTROL);
                 }
             }
-            float actionsY = y + COVER - BUTTON_H;
+            float actionsY = MainWindow::mobile ? y + MOBILE_COVER + 10.0f : y + COVER - BUTTON_H;
+            if constexpr (MainWindow::mobile) {
+                x = left;
+            }
             const MusicSearch::Song* current = Player::current();
             bool isCurrent = current != nullptr && current->id == song.id;
             bool playing = isCurrent && Player::state() == Player::State::Playing;
@@ -149,14 +155,15 @@ namespace SongPage {
         float width = right - left;
         float top = Page::top();
         float bottom = MainWindow::contentBottom();
-        float sectionOffset = COVER + SECTION_GAP;
+        const float headerHeight = MainWindow::mobile ? MOBILE_HEADER : COVER;
+        float sectionOffset = headerHeight + SECTION_GAP;
         float bodyOffset = sectionOffset + SECTION_H + LIST_GAP;
         float bodyH = CommentSection::height(Comments::Kind::Song, id, width);
         float contentH = bodyOffset + bodyH + MainWindow::contentInset();
         Page::Scroll scroll("song#" + std::to_string(id), top, bottom, contentH, left, width);
         bool blocked = scroll.begin();
         float y = top - scroll.offset;
-        if (y + COVER > top) {
+        if (y + headerHeight > top) {
             header(song, left, right, y, blocked);
         }
         float sectionY = y + sectionOffset;

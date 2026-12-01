@@ -29,12 +29,13 @@ namespace Player {
     void pause();
     void resume();
     void next();
-    void previous();
+    void previous(bool restartCurrent = true);
     void seek(double seconds);
     void suspend();
     void reclaim();
 
     State state();
+    bool playbackRequested();
     bool waiting();
     const MusicSearch::Song* current();
     const std::vector<MusicSearch::Song>& queue();
@@ -45,6 +46,7 @@ namespace Player {
 
     float volume();
     void setVolume(float value);
+    void adjustVolume(float amount);
     bool muted();
     void setMuted(bool value);
     void remember();

@@ -1,4 +1,7 @@
 #include "ui/imgui/screens/shell/ImGuiApp.h"
+#include "ui/imgui/screens/lyrics/LyricsPage.h"
+#include "ui/imgui/screens/player/PlayerShortcuts.h"
+#include "ui/imgui/screens/player/AndroidMediaControls.h"
 #include "ui/imgui/screens/shell/Appearance.h"
 #include "ui/imgui/screens/shell/Covers.h"
 #include "ui/imgui/screens/shell/Logo.h"
@@ -20,6 +23,7 @@
 
 #include "ui/imgui/gl/UiGL.h"
 #include "ui/imgui/panel/NewUi.h"
+#include "ui/imgui/panel/TouchInput.h"
 #include "ui/imgui/panel/Notifications.h"
 #include "ui/imgui/panel/UiFont.h"
 #include "ui/imgui/panel/UiImages.h"
@@ -46,8 +50,16 @@ namespace {
 
     constexpr int ICON_SIZE = 64;
     constexpr double BACKGROUND_FRAME_MS = 1000.0 / 30.0;
+    constexpr double MIN_FRAME_MS = 1000.0 / 60.0;
     constexpr double IDLE_FRAME_MS = 100.0;
     constexpr double INPUT_GRACE_MS = 600.0;
+
+#if defined(__ANDROID__)
+    float androidLayoutScale(const SdlWindow& window) {
+        const float fit = window.width / MainWindow::MIN_WIDTH;
+        return std::max(0.25f, std::min(fit, window.displayScale() * Appearance::zoom() / 100.0f));
+    }
+#endif
 
     double sinceMs(std::chrono::steady_clock::time_point started) {
         return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
@@ -62,14 +74,8 @@ namespace {
 
     void sleepUntil(std::chrono::steady_clock::time_point started, double frameMs) {
         double wait = frameMs - sinceMs(started);
-        if (wait >= 0.5) {
-            SDL_DelayPrecise((Uint64) (wait * 1000000.0));
-        }
-    }
-
-    void holdUntil(std::chrono::steady_clock::time_point started, double frameMs) {
-        if (sinceMs(started) < frameMs * 0.75) {
-            sleepUntil(started, frameMs - 0.3);
+        if (wait > 0.0) {
+            SDL_DelayPrecise((Uint64) std::ceil(wait * 1000000.0));
         }
     }
 
@@ -149,7 +155,13 @@ namespace ImGuiApp {
         SDL_SetHint(SDL_HINT_APP_ID, AppInfo::ID);
         SDL_SetHint(SDL_HINT_VIDEO_X11_NET_WM_BYPASS_COMPOSITOR, "0");
         SDL_SetHint(SDL_HINT_QUIT_ON_LAST_WINDOW_CLOSE, "0");
+#if defined(__ANDROID__)
+        SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
+        SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
+        SDL_SetHint(SDL_HINT_ANDROID_BLOCK_ON_PAUSE, "0");
+#endif
         if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) {
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "SDL_Init: %s", SDL_GetError());
             return 1;
         }
         float dpiScale = displayScale();
@@ -166,41 +178,64 @@ namespace ImGuiApp {
                                 std::max(MainWindow::MIN_HEIGHT, area.h * dpiScale / scale));
         bool startMaximized = remember && Json::boolean(Config::data(), "windowMaximized");
         if (!window.create(Appearance::windowTitle(), pixels(startW, scale), pixels(startH, scale))) {
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Window creation: %s", SDL_GetError());
             SDL_Quit();
             return 1;
         }
+#if defined(__ANDROID__)
+        scale = androidLayoutScale(window);
+#else
         if (window.displayScale() != dpiScale) {
             dpiScale = window.displayScale();
             scale = dpiScale * Appearance::zoom() / 100.0f;
             window.resize(pixels(startW, scale), pixels(startH, scale));
         }
         window.setIcon(Logo::pixels(ICON_SIZE), ICON_SIZE);
+#endif
         window.makeCurrent();
-        window.setVsync(true);
+        window.setVsync(false);
+#if !defined(__ANDROID__)
         window.setMinimumSize(pixels(MainWindow::MIN_WIDTH, scale), pixels(MainWindow::MIN_HEIGHT, scale));
+#endif
 
         IMGUI_CHECKVERSION();
         ImGui::CreateContext();
         ImGui::GetIO().IniFilename = nullptr;
         window.initImGui();
-        UiGL::load();
+        if (!UiGL::load()) {
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Required OpenGL functions are unavailable");
+            window.shutdownImGui();
+            ImGui::DestroyContext();
+            window.destroy();
+            SDL_Quit();
+            return 1;
+        }
         UiFont::init();
         Appearance::load();
+#if defined(__ANDROID__)
+        if (Appearance::landscapeRequested()) {
+            Appearance::setLandscape(true);
+        }
+#endif
         ThemeShaders::startup();
         MainWindow::init();
         Services::start();
+        PlayerShortcuts::start();
         window.imguiContext = ImGui::GetCurrentContext();
         bool shown = false;
         auto lastInput = std::chrono::steady_clock::now();
         auto lastCompact = std::chrono::steady_clock::now();
         bool released = false;
-        double frameMs = window.refreshMs();
+        double frameMs = std::max(MIN_FRAME_MS, window.refreshMs());
         int framesSinceRefresh = 0;
 
         auto frame = [&]() {
             ThemeRuntime::commit();
             ThemeFonts::sync();
             ThemeSounds::sync();
+#if defined(__ANDROID__)
+            scale = androidLayoutScale(window);
+#else
             float next = window.displayScale() * Appearance::zoom() / 100.0f;
             if (next != scale) {
                 float layoutW = window.width / scale;
@@ -212,6 +247,7 @@ namespace ImGuiApp {
                                   pixels(std::max(MainWindow::MIN_HEIGHT, layoutH), scale));
                 }
             }
+#endif
             MainWindow::setSize(window.width / scale, window.height / scale, window.maximized());
             bool opaque = window.framed || window.maximized();
             MainWindow::cornerRadius = opaque ? 0.0f : ThemeStyle::current().windowRadius;
@@ -219,6 +255,7 @@ namespace ImGuiApp {
             window.makeCurrent();
             window.newFrame();
             ImGui::NewFrame();
+            PlayerShortcuts::frame();
             UiState::beginFrame();
             if (interacted()) {
                 lastInput = std::chrono::steady_clock::now();
@@ -229,8 +266,15 @@ namespace ImGuiApp {
             ThemeShaders::frame();
             ThemeEffects::frame();
             UiRender::uiScale = scale / (float) UiRender::guiScale();
+#if defined(__ANDROID__)
+            TouchInput::beginLayout();
+#endif
             UiRender::begin(ImGui::GetForegroundDrawList());
             NewUi::render(MainWindow::draw);
+            AndroidMediaControls::poll();
+#if defined(__ANDROID__)
+            TouchInput::endLayout();
+#endif
             Page::forgetHidden();
             UiRender::end();
 
@@ -248,7 +292,9 @@ namespace ImGuiApp {
             window.swap();
             if (!shown) {
                 shown = true;
+#if !defined(__ANDROID__)
                 window.show(startMaximized);
+#endif
             }
             if (MainWindow::minimizeRequested) {
                 MainWindow::minimizeRequested = false;
@@ -262,27 +308,32 @@ namespace ImGuiApp {
                 MainWindow::closeRequested = false;
                 window.close();
             }
+#if !defined(__ANDROID__)
             if (Appearance::rememberWindow() && window.visible() && storeWindow(window, scale)) {
                 Config::save();
             }
+#endif
         };
         bool exiting = false;
         window.onClose = [&]() {
+#if !defined(__ANDROID__)
             if (Appearance::rememberWindow() && window.visible()) {
                 storeWindow(window, scale);
             }
             window.hide();
+#endif
             exiting = true;
         };
 
         while (window.pumpMessages() && !exiting) {
-            if (window.minimized() || (shown && !window.visible())) {
+            if (window.backgrounded || window.minimized() || (shown && !window.visible())) {
                 if (!released) {
                     released = true;
                     releaseMemory();
                 }
                 Services::poll();
-                SDL_Delay(10);
+                AndroidMediaControls::poll();
+                SDL_Delay(window.backgrounded ? 30 : 10);
                 continue;
             }
             auto started = std::chrono::steady_clock::now();
@@ -300,14 +351,15 @@ namespace ImGuiApp {
             }
             if (++framesSinceRefresh >= 120) {
                 framesSinceRefresh = 0;
-                frameMs = window.refreshMs();
+                frameMs = std::max(MIN_FRAME_MS, window.refreshMs());
             }
             bool sighted = window.visible() && !window.occluded();
-            bool lively = UiState::animating() || Notifications::active() || sinceMs(lastInput) < INPUT_GRACE_MS;
+            bool lively = UiState::animating() || Notifications::active() || TouchInput::scrolling() ||
+                    sinceMs(lastInput) < INPUT_GRACE_MS;
             bool watched = UiState::live() && sighted;
             double themeMs = ThemeRuntime::frameInterval(foreground, sighted);
             if (watched || (lively && foreground)) {
-                holdUntil(started, frameMs);
+                sleepUntil(started, frameMs);
             } else if (themeMs > 0.0) {
                 sleepUntil(started, std::max(frameMs, themeMs));
             } else {
@@ -324,10 +376,12 @@ namespace ImGuiApp {
         window.makeCurrent();
         UiImages::shutdown();
         Covers::shutdown();
+        LyricsPage::shutdown();
         Logo::shutdown();
         SvgIcon::shutdown();
         ThemeAssets::shutdown();
         ThemeShaders::shutdown();
+        AndroidMediaControls::stop();
         Services::stop();
         window.shutdownImGui();
         ImGui::DestroyContext();

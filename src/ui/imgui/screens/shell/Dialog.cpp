@@ -101,9 +101,13 @@ namespace Dialog {
             float windowW = MainWindow::width();
             float windowH = MainWindow::height();
             float w = closing ? layer.fadeWidth : layer.width;
+            if constexpr (MainWindow::mobile) {
+                w = std::min(w, windowW - 24.0f);
+            }
             float h = closing ? layer.fadeHeight : layer.height;
             float x = std::round((windowW - w) * 0.5f);
-            float y = std::round((windowH - h) * 0.5f);
+            float y = MainWindow::mobile ? std::max(6.0f, std::round((windowH - h) * 0.5f))
+                                         : std::round((windowH - h) * 0.5f);
 
             float savedAlpha = UiRender::alphaMul;
             float savedScale = UiRender::scaleFactor;

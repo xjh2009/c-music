@@ -47,20 +47,31 @@ namespace Library {
             return;
         }
         int serial = ++generation;
+        bool publicOnly = Account::usingUid();
         MusicApi::post(
-                [uid, serial](MusicApi::Client& client, std::stop_token stop) -> AsyncTasks::Continuation {
+                [uid, serial, publicOnly](MusicApi::Client& client, std::stop_token stop) -> AsyncTasks::Continuation {
                     std::vector<Playlist> mine;
                     std::vector<Playlist> others;
                     std::int64_t likedPlaylist = 0;
                     bool loaded = false;
                     for (int offset = 0; offset < MAX_PLAYLISTS && !stop.stop_requested();) {
-                        auto page = client.get_user_playlists(uid, PAGE_SIZE, offset);
+                        auto page = client.get_user_playlists(uid, PAGE_SIZE, offset, publicOnly);
                         if (!page || !page->is_success) {
+                            if (publicOnly) {
+                                return [serial] {
+                                    if (serial == generation) {
+                                        Notices::add(Notices::Kind::Failed, "公开歌单加载失败，可在账户菜单重试", 3500);
+                                    }
+                                };
+                            }
                             break;
                         }
                         loaded = true;
                         for (const b_music_base_ncm::PlaylistSummary& summary : page->playlists) {
-                            if (summary.creator.user_id == uid && summary.special_type == LIKED_TYPE) {
+                            if (summary.id <= 0 || (publicOnly && summary.privacy != 0)) {
+                                continue;
+                            }
+                            if (!publicOnly && summary.creator.user_id == uid && summary.special_type == LIKED_TYPE) {
                                 likedPlaylist = summary.id;
                                 continue;
                             }
@@ -85,6 +96,9 @@ namespace Library {
                     };
                 },
                 nullptr);
+        if (publicOnly) {
+            return;
+        }
         MusicApi::request<std::vector<std::int64_t>>(
                 [uid](MusicApi::Client& client) { return client.get_like_list(uid); },
                 [serial](MusicApi::Result<std::vector<std::int64_t>> result) {
@@ -138,6 +152,9 @@ namespace Library {
     }
 
     bool owns(std::int64_t playlist) {
+        if (!Account::signedIn()) {
+            return false;
+        }
         if (playlist == likedId) {
             return true;
         }
@@ -146,7 +163,7 @@ namespace Library {
     }
 
     bool subscribes(std::int64_t playlist) {
-        return std::any_of(subscribedList.begin(), subscribedList.end(),
+        return Account::signedIn() && std::any_of(subscribedList.begin(), subscribedList.end(),
                            [playlist](const Playlist& entry) { return entry.id == playlist; });
     }
 

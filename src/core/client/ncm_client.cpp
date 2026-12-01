@@ -398,7 +398,8 @@ CloudMusicClient::check_qrcode_status(std::string_view key) {
 }
 
 Result<UserPlaylistsResult>
-CloudMusicClient::get_user_playlists(std::int64_t uid, int limit, int offset) {
+CloudMusicClient::get_user_playlists(std::int64_t uid, int limit, int offset,
+                                     bool public_only) {
   nlohmann::json data;
   data["uid"] = uid;
   data["limit"] = limit;
@@ -407,7 +408,19 @@ CloudMusicClient::get_user_playlists(std::int64_t uid, int limit, int offset) {
 
   const auto opts = make_endpoint_options("/api/user/playlist", data.dump(),
                                           EncryptionMode::Weapi, false);
-  BMN_TRY_ASSIGN(const auto resp, http_.api_request(opts));
+  BMN_TRY_ASSIGN(
+      const auto resp,
+      public_only
+          ? http_.raw_request(
+                HttpMethod::Get,
+                "https://music.163.com/api/user/playlist?uid=" +
+                    std::to_string(uid) + "&limit=" + std::to_string(limit) +
+                    "&offset=" + std::to_string(offset),
+                {},
+                {{"Referer", "https://music.163.com/"},
+                 {"User-Agent",
+                  HttpClient::choose_user_agent(UserAgentType::Pc, {})}})
+          : http_.api_request(opts));
   BMN_TRY_ASSIGN(const auto doc,
                  parse_response_json(resp, "get_user_playlists"));
 

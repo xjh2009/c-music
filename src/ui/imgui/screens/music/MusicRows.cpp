@@ -284,9 +284,10 @@ namespace MusicRows {
     }
 
     bool commentButton(const std::string& id, float cx, float cy, float size, bool blocked, const std::string& count) {
-        float x = cx - GLYPH_HIT * 0.5f;
-        float y = cy - GLYPH_HIT * 0.5f;
-        bool hovered = !blocked && NewUi::hit(x, y, GLYPH_HIT, GLYPH_HIT);
+        constexpr float hit = MainWindow::mobile ? 44.0f : GLYPH_HIT;
+        float x = cx - hit * 0.5f;
+        float y = cy - hit * 0.5f;
+        bool hovered = !blocked && NewUi::hit(x, y, hit, hit);
         float lit = UiState::motion(id + "#hover", hovered ? 1.0f : 0.0f, 20.0f);
         uint32_t ink = UiRender::mix(UiTheme::textFaint(), UiTheme::textPrimary(), lit);
         float iconSize = size * 1.15f;
@@ -304,9 +305,9 @@ namespace MusicRows {
         }
         if (hovered) {
             UiCursor::hand();
-            Page::tooltip("评论", x, y, GLYPH_HIT, GLYPH_HIT);
+            Page::tooltip("评论", x, y, hit, hit);
         }
-        if (!blocked && NewUi::click(x, y, GLYPH_HIT, GLYPH_HIT)) {
+        if (!blocked && NewUi::click(x, y, hit, hit)) {
             UiSound::request(UiSound::TICK);
             return true;
         }
@@ -389,6 +390,11 @@ namespace MusicRows {
     bool row(const Row& item, float x, float y, float w, float h, int index, int count, const std::string& highlight,
              bool blocked) {
         float right = x + w - PAD;
+        const bool mobileMenu = MainWindow::mobile && item.track != nullptr;
+        const float moreX = x + w - 22.0f;
+        if (mobileMenu) {
+            right -= 44.0f;
+        }
         float heartX = right - 6.0f;
         bool overHeart = item.song > 0 && NewUi::hit(heartX - GLYPH_HIT * 0.5f, y, GLYPH_HIT, h);
         bool overLink = false;
@@ -409,8 +415,8 @@ namespace MusicRows {
             heart(item.key, item.song, heartX, cy, blocked);
             limit = heartX - 20.0f;
         }
-        bool slots = item.song > 0 && ((item.track && !item.local) || item.remove);
-        if (!item.stat.empty()) {
+        bool slots = item.song > 0 && ((!mobileMenu && item.track && !item.local) || item.remove);
+        if (!item.stat.empty() && !mobileMenu) {
             float statW = UiFont::width(item.stat, UiFont::MEDIUM, UiWidgets::TEXT_SMALL);
             float statX = limit - statW;
             UiRender::textLine(item.stat, statX, y, h, UiTheme::textMuted(), UiFont::MEDIUM, UiWidgets::TEXT_SMALL);
@@ -420,7 +426,7 @@ namespace MusicRows {
             }
             limit = statX - (slots ? 6.0f : 20.0f);
         }
-        if (item.song > 0 && item.track && !item.local) {
+        if (!mobileMenu && item.song > 0 && item.track && !item.local) {
             float downloadX = limit - GLYPH_HIT * 0.5f;
             bool saved = Downloads::downloaded(item.song);
             bool waiting = !saved && Downloads::pending(item.song);
@@ -551,6 +557,13 @@ namespace MusicRows {
         if (!item.lyric.empty()) {
             marked(item.lyric, highlight, textX, lineY, 18.0f, limit - textX, UiWidgets::TEXT_SMALL,
                    UiTheme::textFaint(), UiFont::MEDIUM);
+        }
+        if (mobileMenu) {
+            SvgIcon::draw(SvgIcon::Shape::Ellipsis, moreX, cy, 18.0f, UiTheme::textMuted());
+            if (!blocked && NewUi::click(x + w - 44.0f, y, 44.0f, h)) {
+                MusicMenus::song(*item.track, item.source, moreX, cy);
+                return false;
+            }
         }
         if (!blocked && NewUi::rightClick && NewUi::hit(x, y, w, h) && (item.track || item.playlist > 0)) {
             NewUi::rightClick = false;

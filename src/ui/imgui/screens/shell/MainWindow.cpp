@@ -33,6 +33,8 @@
 #include "ui/imgui/screens/shell/Logo.h"
 #include "ui/imgui/screens/shell/Page.h"
 #include "ui/imgui/screens/shell/SvgIcon.h"
+
+#include <array>
 #include "ui/imgui/screens/theme/ThemePaint.h"
 #include "ui/imgui/screens/theme/ThemeRuntime.h"
 #include "ui/imgui/theme/ThemePaintSpec.h"
@@ -46,6 +48,7 @@
 #include "ui/imgui/panel/UiCommon.h"
 #include "ui/imgui/panel/UiCursor.h"
 #include "ui/imgui/panel/UiFont.h"
+#include "app/music/Login.h"
 #include "ui/imgui/panel/UiImages.h"
 #include "ui/imgui/panel/UiInput.h"
 #include "ui/imgui/panel/UiPageTransition.h"
@@ -86,7 +89,7 @@ namespace MainWindow {
         constexpr float LIST_TOP = TITLE_HEIGHT + 6.0f;
         constexpr float INNER_RADIUS = 14.0f;
         constexpr float OUTLINE_INSET = 2.0f;
-        constexpr float BUTTON_SIZE = 26.0f;
+        constexpr float BUTTON_SIZE = mobile ? 44.0f : 26.0f;
         constexpr float BUTTON_MARGIN = 14.0f;
         constexpr float DIVIDER_H = 12.0f;
         constexpr float SCROLL_ROOM = 8.0f;
@@ -119,7 +122,8 @@ namespace MainWindow {
             PAGE_SEARCH,
             PAGE_MV,
             PAGE_SETTINGS,
-            PAGE_LOCAL
+            PAGE_LOCAL,
+            PAGE_LIBRARY
         };
         constexpr int PLAYLIST_PAGES = 10000;
         constexpr int DETAIL_PAGES = 1000000;
@@ -205,6 +209,9 @@ namespace MainWindow {
         }
 
         float dockHeight() {
+            if constexpr (mobile) {
+                return MOBILE_NAV_HEIGHT + (pages.page != PAGE_MV && PlayerBar::visible() ? PlayerBar::DOCK_HEIGHT : 0.0f);
+            }
             return pages.page != PAGE_MV && PlayerBar::docked() ? PlayerBar::DOCK_HEIGHT : 0.0f;
         }
 
@@ -279,7 +286,8 @@ namespace MainWindow {
         }
 
         bool pageAllowed(int page) {
-            return Account::signedIn() || publicPage(page);
+            return Account::signedIn() || publicPage(page) ||
+                    (mobile && (page == PAGE_LIBRARY || page == PAGE_LOCAL || page == PAGE_DOWNLOADS));
         }
 
         std::vector<std::vector<Item>> groups() {
@@ -291,7 +299,15 @@ namespace MainWindow {
                         open.push_back(item);
                     }
                 }
+                if constexpr (mobile) {
+                    open.push_back(MINE[1]);
+                    open.push_back(MINE[4]);
+                }
                 all.push_back(std::move(open));
+                if (Account::usingUid()) {
+                    all.push_back(playlistItems(Library::created()));
+                    all.push_back(playlistItems(Library::subscribed()));
+                }
                 return all;
             }
             all.push_back(DISCOVER);
@@ -420,12 +436,40 @@ namespace MainWindow {
 
         MenuItems accountMenu() {
             MenuItems items;
-            if (Account::signedIn()) {
+            MenuItems accounts;
+            for (const auto& entry : Account::profiles()) {
+                auto id = entry.profile.userId;
+                bool publicOnly = entry.publicOnly;
+                if (id == Account::profile().userId && publicOnly == Account::usingUid()) {
+                    continue;
+                }
+                std::string name = entry.profile.nickname.empty() ? std::to_string(id) : entry.profile.nickname;
+                accounts.push_back(ActionMenuItem::make(name + (publicOnly ? " · UID" : ""), Icon::USER,
+                                                        [id, publicOnly] {
+                                                            NewUi::closeMenu();
+                                                            Account::select(id, publicOnly);
+                                                        }));
+            }
+            if (!accounts.empty()) {
+                items.push_back(ActionMenuItem::make("切换账户", Icon::USERS)->nest(accounts));
+            }
+            items.push_back(ActionMenuItem::make("添加账户", Icon::LOG_IN, [] {
+                NewUi::closeMenu();
+                if (!Account::restoring() && !Login::busy()) {
+                    Account::add();
+                    LoginDialog::open();
+                }
+            }));
+            if (Account::signedIn() || Account::usingUid()) {
                 items.push_back(ActionMenuItem::make("我的主页", Icon::USER, [] {
                     NewUi::closeMenu();
                     showUser(Account::profile().userId);
                 }));
-                items.push_back(ActionMenuItem::make("退出登录", Icon::LOG_OUT, [] { Account::signOut(); })
+                if (Account::usingUid()) {
+                    items.push_back(ActionMenuItem::make("刷新公开歌单", Icon::REFRESH, Library::refresh));
+                }
+                items.push_back(ActionMenuItem::make(Account::usingUid() ? "退出 UID 模式" : "退出登录",
+                                                     Icon::LOG_OUT, [] { Account::signOut(); })
                                         ->dangerous()
                                         ->confirmFirst());
             }
@@ -435,6 +479,7 @@ namespace MainWindow {
         float accountChip(float right, float y) {
             const Account::Profile& profile = Account::profile();
             std::string name = Account::restoring() ? std::string("正在登录")
+                    : Account::usingUid()           ? profile.nickname + " · UID"
                     : Account::signedIn()           ? profile.nickname
                                                     : std::string("未登录");
             name = UiFont::fitEnd(name, UiFont::MEDIUM, UiWidgets::TEXT_CONTROL, CHIP_NAME_MAX);
@@ -475,10 +520,11 @@ namespace MainWindow {
                 UiCursor::hand();
             }
             if (NewUi::click(x, y, w, h)) {
-                if (!Account::signedIn()) {
-                    if (!Account::restoring()) {
-                        LoginDialog::open();
-                    }
+                if (Account::restoring()) {
+                    return x;
+                }
+                if (!Account::signedIn() && !Account::usingUid() && Account::profiles().empty()) {
+                    LoginDialog::open();
                     return x;
                 }
                 ContextMenu probe("title#accountProbe");
@@ -601,6 +647,10 @@ namespace MainWindow {
         }
 
         void layoutSidebar() {
+            if constexpr (mobile) {
+                sideW = 0.0f;
+                return;
+            }
             loadSidebarWidth();
             resizeGrip();
             sideW = UiRender::snapLayout(openSidebarWidth());
@@ -678,6 +728,70 @@ namespace MainWindow {
             return 0;
         }
 
+        void mobileLibrary() {
+            const auto sections = groups();
+            constexpr float rowHeight = 50.0f;
+            float height = 0.0f;
+            for (const auto& section : sections) {
+                height += section.size() * rowHeight + (section.empty() ? 0.0f : 8.0f);
+            }
+            const float left = ::Page::left();
+            const float width = ::Page::width();
+            ::Page::Scroll scroll("mobile#library", ::Page::top(), contentBottom() - 12.0f, height, left, width);
+            bool blocked = scroll.begin();
+            float y = scroll.top - scroll.offset;
+            for (const auto& section : sections) {
+                for (const auto& item : section) {
+                    if (::Page::shown(y, rowHeight)) {
+                        NavItemWidget widget(item.id, Ui::glyph(item.glyph), item.label);
+                        widget.bounds(left, y, width, rowHeight - 2.0f).block(blocked);
+                        widget.paint();
+                        if (widget.pressed) {
+                            navigate(item.page);
+                        }
+                    }
+                    y += rowHeight;
+                }
+                if (!section.empty()) {
+                    y += 8.0f;
+                }
+            }
+            scroll.end();
+        }
+
+        void mobileNavigation() {
+            const std::array<Item, 4> tabs = {{
+                    {"mobile#home", Icon::HOME, "推荐", PAGE_RECOMMEND, {}},
+                    {"mobile#search", Icon::SEARCH, "搜索", PAGE_SEARCH, {}},
+                    {"mobile#library", Icon::LIST_MUSIC, "音乐库", PAGE_LIBRARY, {}},
+                    {"mobile#settings", Icon::SETTINGS, "设置", PAGE_SETTINGS, {}},
+            }};
+            const float y = layoutHeight - MOBILE_NAV_HEIGHT;
+            const float cell = layoutWidth / tabs.size();
+            UiRender::rect(0.0f, y, layoutWidth, MOBILE_NAV_HEIGHT, UiTheme::sidebar());
+            UiRender::hLine(0.0f, layoutWidth, y, UiTheme::divider());
+            for (size_t i = 0; i < tabs.size(); ++i) {
+                const auto& tab = tabs[i];
+                const float x = i * cell;
+                const bool selected = pages.page == tab.page ||
+                        (tab.page == PAGE_SEARCH && SearchOverlay::isOpen());
+                if (selected) {
+                    UiRender::roundRect(x + cell * 0.5f - 24.0f, y + 4.0f, 48.0f, 28.0f, 14.0f,
+                                        UiTheme::overlay(26));
+                }
+                const auto color = selected ? UiTheme::textPrimary() : UiTheme::textMuted();
+                UiWidgets::icon(Ui::glyph(tab.glyph), x + cell * 0.5f, y + 18.0f, color, 18.0f);
+                ::Page::centredText(tab.label, x + cell * 0.5f, y + 34.0f, 16.0f, color, UiWidgets::TEXT_CAPTION);
+                if (NewUi::click(x, y, cell, MOBILE_NAV_HEIGHT)) {
+                    if (tab.page == PAGE_SEARCH) {
+                        SearchOverlay::toggle();
+                    } else {
+                        navigate(tab.page);
+                    }
+                }
+            }
+        }
+
         void content() {
             if (shownPage == PAGE_MV && pages.page != PAGE_MV) {
                 MvPlayer::close();
@@ -704,6 +818,8 @@ namespace MainWindow {
                 ShelfPages::drawLocal();
             } else if (pages.page == PAGE_SETTINGS) {
                 SettingsScreen::draw();
+            } else if (mobile && pages.page == PAGE_LIBRARY) {
+                mobileLibrary();
             } else if (pages.page == PAGE_COLLECTION) {
                 if (pages.page != shownPage && !returning) {
                     ShelfPages::openCollection();
@@ -910,6 +1026,10 @@ namespace MainWindow {
         return layoutHeight;
     }
 
+    bool landscape() {
+        return mobile && Appearance::landscapeRequested() && layoutWidth > layoutHeight;
+    }
+
     bool maximized() {
         return layoutMaximized;
     }
@@ -933,6 +1053,9 @@ namespace MainWindow {
 
     void showSong(const MusicSearch::Song& song) {
         if (song.id > 0) {
+            if constexpr (mobile) {
+                LyricsPage::close();
+            }
             SongPage::open(song);
             navigate(detailPage(DETAIL_SONG, song.id));
         }
@@ -1039,6 +1162,7 @@ namespace MainWindow {
             case PAGE_COLLECTION: return "collection";
             case PAGE_CLOUD: return "cloud";
             case PAGE_LOCAL: return "local";
+            case PAGE_LIBRARY: return "library";
             case PAGE_SEARCH: return "search";
             case PAGE_MV: return "mv";
             case PAGE_SETTINGS: return "settings";
@@ -1087,10 +1211,19 @@ namespace MainWindow {
             NewUi::mouseY = -100000.0f;
         }
         if (!LyricsPage::covering()) {
-            frame(outer);
-            decorate(false, outer);
-            sidebar();
+            if constexpr (mobile) {
+                UiRender::rect(0.0f, 0.0f, layoutWidth, layoutHeight, UiTheme::panel());
+            } else {
+                frame(outer);
+                decorate(false, outer);
+                sidebar();
+            }
             PlayerBar::shield(pages.page != PAGE_MV);
+            if constexpr (mobile) {
+                if (lyric == 0.0f) {
+                    mobileNavigation();
+                }
+            }
             content();
             if (pages.page != PAGE_MV) {
                 PlayerBar::draw();
@@ -1124,11 +1257,25 @@ namespace MainWindow {
             goBack();
         }
         if (lyric < 0.5f) {
-            decorate(true, outer);
-            float backX = ::Page::left() - BUTTON_SIZE * 0.5f + TITLE_ICON * 3.0f / 24.0f + TITLE_STROKE * 0.5f;
-            backButton(backX, (TITLE_HEIGHT - BUTTON_SIZE) * 0.5f);
-            searchButton(backX + BUTTON_SIZE + SEARCH_GAP, (TITLE_HEIGHT - BUTTON_SIZE) * 0.5f);
-            settingsButton(backX + (BUTTON_SIZE + SEARCH_GAP) * 2.0f, (TITLE_HEIGHT - BUTTON_SIZE) * 0.5f);
+            if constexpr (mobile) {
+                UiRender::rect(0.0f, 0.0f, layoutWidth, TITLE_HEIGHT, UiTheme::sidebar());
+                const bool hasBack = canGoBack();
+                if (hasBack) {
+                    backButton(0.0f, 0.0f);
+                }
+                const float markX = hasBack ? 44.0f : 14.0f;
+                Logo::draw(markX, (TITLE_HEIGHT - 24.0f) * 0.5f, 24.0f);
+                const std::string title = pages.page == PAGE_LIBRARY ? "音乐库" : pages.page == PAGE_SETTINGS ? "设置"
+                        : pages.page == PAGE_SEARCH ? "搜索" : AppInfo::NAME;
+                UiRender::textLine(title, markX + 29.0f, 0.0f, TITLE_HEIGHT, UiTheme::textPrimary(), UiFont::STRONG,
+                                   17.0f);
+            } else {
+                decorate(true, outer);
+                float backX = ::Page::left() - BUTTON_SIZE * 0.5f + TITLE_ICON * 3.0f / 24.0f + TITLE_STROKE * 0.5f;
+                backButton(backX, (TITLE_HEIGHT - BUTTON_SIZE) * 0.5f);
+                searchButton(backX + BUTTON_SIZE + SEARCH_GAP, (TITLE_HEIGHT - BUTTON_SIZE) * 0.5f);
+                settingsButton(backX + (BUTTON_SIZE + SEARCH_GAP) * 2.0f, (TITLE_HEIGHT - BUTTON_SIZE) * 0.5f);
+            }
         }
         if (!Appearance::systemFrameRunning()) {
             windowButtons();

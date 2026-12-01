@@ -31,6 +31,7 @@ namespace Covers {
         constexpr float BLOB_CROPS[BLOB_COUNT][3] = {{0.0f, 0.0f, 0.62f}, {0.38f, 0.38f, 0.62f}, {0.04f, 0.42f, 0.55f}};
 
         enum class State { Queued, Loading, Ready, Failed };
+        enum class Variant { Texture, Palette, Ambient };
 
         struct Entry {
             std::string url;
@@ -40,9 +41,10 @@ namespace Covers {
             long long used = 0;
             long long seen = 0;
             uint32_t tint = 0;
-            bool ambient = false;
+            Variant variant = Variant::Texture;
             int tall = 0;
-            std::vector<uint32_t> extra;
+            Palette colors{};
+            std::array<uint32_t, BLOB_COUNT> blobs{};
         };
 
         std::unordered_map<std::string, Entry> entries;
@@ -125,13 +127,13 @@ namespace Covers {
                 UiGL::DeleteTextures(1, &id);
                 entry.id = 0;
             }
-            for (uint32_t extra : entry.extra) {
-                if (extra != 0) {
-                    GLuint id = extra;
+            for (auto& texture : entry.blobs) {
+                if (texture != 0) {
+                    GLuint id = texture;
                     UiGL::DeleteTextures(1, &id);
+                    texture = 0;
                 }
             }
-            entry.extra.clear();
         }
 
         void boxPass(Pixels& image, int radius, bool horizontal) {
@@ -217,6 +219,18 @@ namespace Covers {
             return out;
         }
 
+        Palette colorsOf(const Pixels& image) {
+            Palette colors{};
+            const uint32_t overall = dominant(image);
+            const int side = image.width / 2;
+            for (int i = 0; i < (int) colors.size(); ++i) {
+                auto sample = Pixels::resized(image, (i % 2) * side, (i / 2) * side, side, side, 16, 16);
+                auto color = dominant(sample);
+                colors[i] = color != 0 ? color : overall;
+            }
+            return colors;
+        }
+
         void trim() {
             while (entries.size() > MAX_ENTRIES) {
                 auto oldest = entries.end();
@@ -246,42 +260,48 @@ namespace Covers {
             std::string url = sized(found->second.url, found->second.pixels, found->second.tall);
             int pixels = found->second.pixels;
             int tall = found->second.tall;
-            bool ambient = found->second.ambient;
+            auto variant = found->second.variant;
             tasks->run(
-                    [key, url, pixels, tall, ambient](std::stop_token stop) -> AsyncTasks::Continuation {
+                    [key, url, pixels, tall, variant](std::stop_token stop) -> AsyncTasks::Continuation {
                         std::vector<unsigned char> data;
                         int status = 0;
-                        std::vector<std::shared_ptr<Pixels>> images;
+                        std::shared_ptr<Pixels> image;
+                        std::vector<std::shared_ptr<Pixels>> blurred;
+                        Palette palette{};
                         uint32_t tint = 0;
                         if (UiHttp::get(url, {}, TIMEOUT_MS, MAX_BYTES, data, status, stop) && status == 200) {
-                            if (ambient) {
-                                images = ambientImages(data);
-                            } else if (std::shared_ptr<Pixels> image = shrink(data, pixels, tall)) {
-                                images.push_back(image);
-                            }
-                            if (!images.empty()) {
-                                tint = dominant(*images.front());
+                            if (variant == Variant::Ambient) {
+                                blurred = ambientImages(data);
+                            } else if (auto decoded = shrink(data, pixels, tall)) {
+                                if (variant == Variant::Palette) {
+                                    palette = colorsOf(*decoded);
+                                } else {
+                                    tint = dominant(*decoded);
+                                    image = std::move(decoded);
+                                }
                             }
                         }
-                        return [key, images, tint] {
+                        return [key, image = std::move(image), blurred = std::move(blurred), palette, tint] {
                             active--;
                             auto entry = entries.find(key);
                             if (entry == entries.end()) {
                                 return;
                             }
                             uint32_t id = 0;
-                            for (size_t i = 0; i < images.size(); i++) {
-                                uint32_t uploaded =
-                                        UiImages::upload(images[i]->rgba.data(), images[i]->width, images[i]->height);
-                                if (i == 0) {
-                                    id = uploaded;
-                                } else {
-                                    entry->second.extra.push_back(uploaded);
+                            if (image) {
+                                id = UiImages::upload(image->rgba.data(), image->width, image->height);
+                            } else if (!blurred.empty()) {
+                                const auto& base = *blurred.front();
+                                id = UiImages::upload(base.rgba.data(), base.width, base.height);
+                                for (size_t i = 1; i < blurred.size(); ++i) {
+                                    const auto& blob = *blurred[i];
+                                    entry->second.blobs[i - 1] = UiImages::upload(blob.rgba.data(), blob.width, blob.height);
                                 }
                             }
                             entry->second.id = id;
                             entry->second.tint = tint;
-                            entry->second.state = id != 0 ? State::Ready : State::Failed;
+                            entry->second.colors = palette;
+                            entry->second.state = id != 0 || palette[0] != 0 ? State::Ready : State::Failed;
                         };
                     },
                     [key](const std::string&) -> AsyncTasks::Continuation {
@@ -342,34 +362,36 @@ namespace Covers {
         return found->second.state == State::Ready ? found->second.id : 0;
     }
 
-    Ambient ambient(const std::string& url) {
-        Ambient out;
+    static const Entry* background(const std::string& url, Variant variant) {
         if (url.empty()) {
-            return out;
+            return nullptr;
         }
-        std::string key = "ambient#" + url;
+        std::string key = (variant == Variant::Ambient ? "ambient#" : "palette#") + url;
         auto found = entries.find(key);
         if (found == entries.end()) {
             Entry entry;
             entry.url = url;
             entry.pixels = AMBIENT_SIZE;
-            entry.ambient = true;
+            entry.variant = variant;
             entry.used = ++clock;
             entry.seen = frame;
             entries.emplace(key, std::move(entry));
             queue.push_back(key);
-            return out;
+            return nullptr;
         }
         found->second.used = ++clock;
         found->second.seen = frame;
-        if (found->second.state != State::Ready) {
-            return out;
-        }
-        out.base = found->second.id;
-        for (int i = 0; i < BLOB_COUNT && i < (int) found->second.extra.size(); i++) {
-            out.blobs[i] = found->second.extra[(size_t) i];
-        }
-        return out;
+        return found->second.state == State::Ready ? &found->second : nullptr;
+    }
+
+    Palette palette(const std::string& url) {
+        const auto* entry = background(url, Variant::Palette);
+        return entry ? entry->colors : Palette{};
+    }
+
+    Ambient ambient(const std::string& url) {
+        const auto* entry = background(url, Variant::Ambient);
+        return entry ? Ambient{entry->id, entry->blobs} : Ambient{};
     }
 
     uint32_t tint(const std::string& url, int pixels) {

@@ -1,4 +1,5 @@
 #include "ui/imgui/screens/lyrics/LyricsView.h"
+#include "ui/imgui/screens/lyrics/LyricsAppearance.h"
 #include "ui/imgui/screens/lyrics/DesktopLyrics.h"
 #include "app/music/Lyrics.h"
 #include "app/player/Player.h"
@@ -7,6 +8,7 @@
 #include "ui/imgui/screens/shell/SvgIcon.h"
 
 #include "ui/imgui/panel/NewUi.h"
+#include "ui/imgui/panel/TouchInput.h"
 #include "ui/imgui/panel/UiCursor.h"
 #include "ui/imgui/panel/UiFont.h"
 #include "ui/imgui/panel/UiRender.h"
@@ -718,6 +720,9 @@ namespace LyricsView {
             float trackW = VOLUME_W - VOLUME_PAD * 2.0f;
             float cy = y + TOGGLE * 0.5f;
             bool live = !blocked && volumeOpen;
+            if (live) {
+                TouchInput::dragArea(shownX, y, VOLUME_W, TOGGLE);
+            }
             if (live && NewUi::press(x, y, VOLUME_W, TOGGLE)) {
                 volumeDrag = true;
             }
@@ -764,7 +769,7 @@ namespace LyricsView {
         reveal = 0.0f;
     }
 
-    void draw(float x, float y, float w, float h, float alpha, bool blocked) {
+    void draw(float x, float y, float w, float h, float alpha, bool blocked, const LyricsAppearance::Options& options) {
         float dt = std::clamp(UiRender::deltaTime(), 0.0f, 0.05f);
         clock += dt;
         if (w < 60.0f || h < 60.0f) {
@@ -849,7 +854,7 @@ namespace LyricsView {
         for (size_t i = 0; i < items.size(); i++) {
             float goal = anchor + offsets[i] - origin;
             items[i].goal = goal;
-            if (!placed) {
+            if (!placed || !options.spring) {
                 items[i].y = goal;
                 items[i].velocity = 0.0f;
             } else {
@@ -880,7 +885,8 @@ namespace LyricsView {
                     ms < (double) item.start + (double) item.duration;
             bool focused = ((int) i == highlight || sung) && !item.credit;
             item.focus = approach(item.focus, focused ? 1.0f : 0.0f, 8.5f, dt);
-            float blurGoal = browsing || !synced || item.credit || over || focused ? 0.0f : blurFor(distance);
+            float blurGoal =
+                    !options.blur || browsing || !synced || item.credit || over || focused ? 0.0f : blurFor(distance);
             item.blur = approach(item.blur, blurGoal, 7.0f, dt);
             item.dim = approach(item.dim, browsing || !synced || over ? BROWSE : INACTIVE, 6.0f, dt);
             if (!visible || fade <= 0.002f) {
@@ -907,7 +913,7 @@ namespace LyricsView {
                 continue;
             }
             bool live = (int) i == highlight || sung;
-            if (item.dynamic && item.focus > 0.01f) {
+            if (options.words && item.dynamic && item.focus > 0.01f) {
                 drawDynamic(item, left, top, ms, live, fade, m);
             } else {
                 drawRows(item.rows, left, top, m.rowH, UiFont::STRONG, m.size,

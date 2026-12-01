@@ -1,4 +1,7 @@
 #include "app/music/Downloads.h"
+#include "app/music/PlaybackSource.h"
+
+#include <core/network/http_trace.hpp>
 #include "app/music/AudioTags.h"
 #include "app/music/LocalTags.h"
 #include "app/music/MusicApi.h"
@@ -429,8 +432,11 @@ namespace Downloads {
                 curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
                 curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, &onProgress);
                 curl_easy_setopt(curl, CURLOPT_XFERINFODATA, progress.get());
+                using b_music_base_ncm::http_trace::Request;
+                const Request trace(Request::Kind::Download, "GET", url);
                 CURLcode code = curl_easy_perform(curl);
                 curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
+                trace.finish(status, code);
                 curl_easy_cleanup(curl);
                 out.flush();
                 ok = code == CURLE_OK && status < 400 && (bool) out;
@@ -482,23 +488,11 @@ namespace Downloads {
             std::int64_t song = task.song.id;
             int quality = task.quality;
             int serial = generation;
+            auto source = PlaybackSource::mode();
             MusicApi::request<b_music_base_ncm::PlayUrlInfo>(
-                    [song, quality](MusicApi::Client& client) -> MusicApi::Result<b_music_base_ncm::PlayUrlInfo> {
-                        auto level = (b_music_base_ncm::AudioLevel) quality;
-                        std::string_view encode = quality >= (int) Player::Quality::Lossless ? "flac" : "mp3";
-                        auto direct = client.get_song_download_url(song, level, encode);
-                        if (direct && !direct->url.empty() && !direct->free_trial) {
-                            return direct;
-                        }
-                        std::int64_t ids[1] = {song};
-                        auto played = client.get_songs_play_url(std::span<const std::int64_t>(ids, 1), level, encode);
-                        if (played && !played->empty() && !played->front().url.empty()) {
-                            return played->front();
-                        }
-                        if (direct) {
-                            return direct;
-                        }
-                        return direct.error();
+                    [song, quality, source](MusicApi::Client& client) {
+                        return PlaybackSource::resolve(client, song, (b_music_base_ncm::AudioLevel) quality, source,
+                                                       true);
                     },
                     [id, serial](MusicApi::Result<b_music_base_ncm::PlayUrlInfo> result) {
                         if (serial != generation) {

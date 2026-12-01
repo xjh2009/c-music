@@ -12,4 +12,5 @@ namespace AudioOutput {
     void attach(std::shared_ptr<MediaSession> session);
     void detach(const MediaSession* session);
     void setVolume(float volume);
+    float energy();
 }

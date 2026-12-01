@@ -248,6 +248,7 @@ inline PlaylistSummary parse_playlist_summary(const nlohmann::json &item) {
   ps.track_count = j_int(item, "trackCount", j_int(item, "trackcount", 0));
   ps.subscribed = j_bool(item, "subscribed", false);
   ps.special_type = j_int(item, "specialType", 0);
+  ps.privacy = j_int(item, "privacy", 0);
   if (item.contains("creator") && item["creator"].is_object()) {
     ps.creator = parse_user_info(item["creator"]);
   }

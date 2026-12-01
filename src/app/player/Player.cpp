@@ -1,5 +1,6 @@
 #include "app/player/Player.h"
 #include "app/music/MusicApi.h"
+#include "app/music/PlaybackSource.h"
 #include "app/player/AudioOutput.h"
 #include "app/player/HttpStream.h"
 #include "app/player/MediaSession.h"
@@ -47,6 +48,21 @@ namespace Player {
         std::string likeLabel;
         int failures = 0;
         bool confirming = false;
+        PlaybackSource::Mode sourceMode = PlaybackSource::Mode::Auto;
+        bool retryingSource = false;
+        bool fromGdStudio = false;
+        using Clock = std::chrono::steady_clock;
+        struct Preload {
+            std::int64_t id = 0;
+            Quality quality = Quality::Standard;
+            PlaybackSource::Mode source = PlaybackSource::Mode::Auto;
+            unsigned account = 0;
+            Clock::time_point created{};
+            std::shared_ptr<MediaSession> media;
+            std::optional<PlayUrlInfo> info;
+        };
+        Preload preload;
+        unsigned preloadTicket = 0;
         bool suspended = false;
         bool autoplay = true;
         double pendingSeek = -1.0;
@@ -198,32 +214,131 @@ namespace Player {
 
         void load(size_t index, double startAt, bool play);
 
-        void advance(int step) {
-            if (list.empty()) {
-                return;
-            }
+        size_t adjacent(int step) {
             size_t count = list.size();
-            size_t target = 0;
             if (playMode == Mode::Shuffle && shuffled.size() == count) {
                 size_t place = (size_t) (std::find(shuffled.begin(), shuffled.end(), at) - shuffled.begin());
                 place = place >= count ? 0 : place;
-                target = shuffled[(place + count + (size_t) (step % (int) count + (int) count)) % count];
-            } else {
-                target = (at + count + (size_t) (step % (int) count + (int) count)) % count;
+                return shuffled[(place + count + (size_t) (step % (int) count + (int) count)) % count];
             }
-            load(target, 0.0, true);
+            return (at + count + (size_t) (step % (int) count + (int) count)) % count;
+        }
+
+        void advance(int step) {
+            if (!list.empty()) {
+                load(adjacent(step), 0.0, true);
+            }
+        }
+
+        void clearPreload() {
+            ++preloadTicket;
+            MediaSession::retire(std::move(preload.media));
+            preload = {};
+        }
+
+        bool usablePreload(std::int64_t id, PlaybackSource::Mode source) {
+            return preload.id == id && id > 0 && preload.quality == preferred && preload.source == source &&
+                    preload.account == MusicApi::sessionVersion() &&
+                    Clock::now() - preload.created <= std::chrono::seconds(90);
+        }
+
+        std::shared_ptr<MediaSession> remoteMedia(const PlayUrlInfo& info, double start, bool warm = false) {
+            return std::make_shared<MediaSession>(info.url, info.size, AudioOutput::sampleRate(), false, start,
+                    info.source == "gdstudio" ? "https://music.163.com/" : "", warm);
+        }
+
+        void playResolved(const PlayUrlInfo& info, std::shared_ptr<MediaSession> media) {
+            fromGdStudio = info.source == "gdstudio";
+            session = std::move(media);
+            bool running = autoplay && !suspended;
+            session->setPaused(!running);
+            if (!suspended) {
+                AudioOutput::attach(session);
+            }
+            status = running ? State::Playing : State::Paused;
+            delivered = levelName(info.level);
+            trialClip = info.free_trial;
+            if (trialClip) {
+                Notices::add(Notices::Kind::Info, "这首歌目前只能试听片段", 3000);
+            }
+        }
+
+        void queuePreload() {
+            const auto mode = PlaybackSource::mode();
+            const bool hasNext = list.size() > 1 && playMode != Mode::Single &&
+                    (playMode != Mode::Order || at + 1 < list.size());
+            const auto* next = hasNext ? &list[adjacent(1)] : nullptr;
+            auto id = next != nullptr && next->file.empty() ? next->id : 0;
+            if (usablePreload(id, mode)) {
+                return;
+            }
+            if (preload.id != 0) {
+                clearPreload();
+            }
+            if (id <= 0 || status != State::Playing || !session || !session->opened() || pendingSeek >= 0.0) {
+                return;
+            }
+            double remaining = duration() - position();
+            if (remaining <= 0.0 || remaining > 20.0) {
+                return;
+            }
+            const auto quality = preferred;
+            const unsigned serial = ++preloadTicket;
+            preload = {id, quality, mode, MusicApi::sessionVersion(), Clock::now(), {}, {}};
+            MusicApi::request<PlayUrlInfo>(
+                    [id, quality, mode](MusicApi::Client& client) {
+                        return PlaybackSource::resolve(client, id, (AudioLevel) quality, mode);
+                    },
+                    [serial, id, mode](MusicApi::Result<PlayUrlInfo> result) {
+                        if (serial == preloadTicket && usablePreload(id, mode) && result &&
+                            !result->url.empty() && !result->free_trial) {
+                            preload.media = remoteMedia(*result, 0.0, true);
+                            preload.info = std::move(*result);
+                        }
+                    });
         }
 
         void skip(const std::string& message) {
             Notices::add(Notices::Kind::Failed, message, 3000);
             release();
             failures++;
-            if (failures >= (int) list.size()) {
+            if (!autoplay || suspended || failures >= (int) list.size()) {
                 failures = 0;
                 status = State::Paused;
                 return;
             }
             advance(1);
+        }
+
+        void resolveStream(std::int64_t id, double startAt) {
+            auto source = sourceMode;
+            auto level = (AudioLevel) preferred;
+            bool retry = retryingSource;
+            bool wasGdStudio = fromGdStudio;
+            int serial = ticket;
+            MusicApi::request<PlayUrlInfo>(
+                    [id, level, source, retry, wasGdStudio](MusicApi::Client& client) {
+                        return retry ? PlaybackSource::recover(client, id, level, source, wasGdStudio)
+                                     : PlaybackSource::resolve(client, id, level, source);
+                    },
+                    [serial, startAt, retry](MusicApi::Result<PlayUrlInfo> result) {
+                        if (serial != ticket) {
+                            return;
+                        }
+                        if (!result || result->url.empty()) {
+                            skip(retry ? "备用音源也无法播放" : "未找到可播放的音源");
+                            return;
+                        }
+                        if (!AudioOutput::open()) {
+                            status = State::Paused;
+                            Notices::add(Notices::Kind::Failed, "无法打开音频设备", 3000);
+                            return;
+                        }
+                        const PlayUrlInfo& info = *result;
+                        double begin = pendingSeek >= 0.0 ? pendingSeek : startAt;
+                        pendingSeek = -1.0;
+                        playResolved(info, remoteMedia(info, begin));
+                    });
         }
 
         void countLikes(int serial, std::int64_t id) {
@@ -285,49 +400,26 @@ namespace Player {
             autoplay = play;
             pendingSeek = -1.0;
             confirming = true;
+            retryingSource = false;
+            fromGdStudio = false;
+            sourceMode = PlaybackSource::mode();
             std::int64_t id = list[at].id;
             if (!list[at].file.empty()) {
+                clearPreload();
                 openLocal(list[at].file, startAt);
                 countLikes(serial, id);
                 saveQueue();
                 return;
             }
-            Quality quality = preferred;
-            MusicApi::request<std::vector<PlayUrlInfo>>(
-                    [id, quality](MusicApi::Client& client) {
-                        std::int64_t ids[] = {id};
-                        return client.get_songs_play_url(ids, (AudioLevel) quality,
-                                                         quality <= Quality::Exhigh ? "mp3" : "flac");
-                    },
-                    [serial, startAt](MusicApi::Result<std::vector<PlayUrlInfo>> result) {
-                        if (serial != ticket) {
-                            return;
-                        }
-                        if (!result || result->empty() || result->front().url.empty()) {
-                            skip("这首歌暂时无法播放");
-                            return;
-                        }
-                        if (!AudioOutput::open()) {
-                            status = State::Paused;
-                            Notices::add(Notices::Kind::Failed, "无法打开音频设备", 3000);
-                            return;
-                        }
-                        const PlayUrlInfo& info = result->front();
-                        double begin = pendingSeek >= 0.0 ? pendingSeek : startAt;
-                        session = std::make_shared<MediaSession>(info.url, info.size, AudioOutput::sampleRate(), false,
-                                                                 begin);
-                        bool running = autoplay && !suspended;
-                        session->setPaused(!running);
-                        if (!suspended) {
-                            AudioOutput::attach(session);
-                        }
-                        status = running ? State::Playing : State::Paused;
-                        delivered = levelName(info.level);
-                        trialClip = info.free_trial;
-                        if (trialClip) {
-                            Notices::add(Notices::Kind::Info, "这首歌目前只能试听片段", 3000);
-                        }
-                    });
+            if (startAt <= 0.0 && usablePreload(id, sourceMode) && preload.media && preload.info &&
+                !preload.media->failed()) {
+                preload.media->finishPreload();
+                playResolved(*preload.info, std::move(preload.media));
+                clearPreload();
+            } else {
+                clearPreload();
+                resolveStream(id, startAt);
+            }
             countLikes(serial, id);
             saveQueue();
         }
@@ -374,16 +466,27 @@ namespace Player {
 
     void poll() {
         MediaSession::reap(false);
+        queuePreload();
         if (!session) {
+            return;
+        }
+        if (session->failed()) {
+            if (!retryingSource && !heardLocal && at < list.size()) {
+                pendingSeek = session->position();
+                autoplay = status == State::Playing;
+                release();
+                status = State::Loading;
+                retryingSource = true;
+                confirming = true;
+                resolveStream(list[at].id, pendingSeek);
+            } else {
+                skip(heardLocal ? "本地音频解码失败" : "音源连接或解码失败");
+            }
             return;
         }
         if (confirming && session->opened()) {
             confirming = false;
             failures = 0;
-        }
-        if (session->failed()) {
-            skip("这首歌播放失败");
-            return;
         }
         listen();
         if (status == State::Playing && session->ended()) {
@@ -400,6 +503,7 @@ namespace Player {
         report("ui");
         saveQueue();
         ++ticket;
+        clearPreload();
         release();
         MediaSession::reap(true);
         AudioOutput::close();
@@ -502,9 +606,7 @@ namespace Player {
     }
 
     void pause() {
-        if (status == State::Loading) {
-            autoplay = false;
-        }
+        autoplay = false;
         if (session) {
             session->setPaused(true);
         }
@@ -532,6 +634,7 @@ namespace Player {
         }
         AudioOutput::attach(session);
         session->setPaused(false);
+        autoplay = true;
         status = State::Playing;
     }
 
@@ -539,8 +642,8 @@ namespace Player {
         advance(1);
     }
 
-    void previous() {
-        if (session && position() > 3.0) {
+    void previous(bool restartCurrent) {
+        if (restartCurrent && session && position() > 3.0) {
             seek(0.0);
             return;
         }
@@ -580,6 +683,10 @@ namespace Player {
 
     State state() {
         return status;
+    }
+
+    bool playbackRequested() {
+        return status == State::Playing || (status == State::Loading && autoplay);
     }
 
     bool waiting() {
@@ -624,6 +731,13 @@ namespace Player {
             mute = false;
         }
         applyVolume();
+    }
+
+    void adjustVolume(float amount) {
+        const float base = mute ? 0.0f : volumeLevel;
+        mute = false;
+        setVolume(base + amount);
+        persist();
     }
 
     bool muted() {

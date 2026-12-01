@@ -9,10 +9,17 @@ namespace MusicSearch {
 
 namespace MainWindow {
 
+#if defined(__ANDROID__)
+    constexpr bool mobile = true;
+    constexpr float MIN_WIDTH = 360.0f;
+#else
+    constexpr bool mobile = false;
     constexpr float MIN_WIDTH = 820.0f;
+#endif
     constexpr float MIN_HEIGHT = 510.0f;
     constexpr float TITLE_HEIGHT = 44.0f;
     constexpr float SIDEBAR_WIDTH = 188.0f;
+    constexpr float MOBILE_NAV_HEIGHT = 56.0f;
 
     extern bool closeRequested;
     extern bool minimizeRequested;
@@ -30,6 +37,7 @@ namespace MainWindow {
     void setSize(float width, float height, bool maximized);
     float width();
     float height();
+    bool landscape();
     bool maximized();
     float sidebarWidth();
     float contentTop();

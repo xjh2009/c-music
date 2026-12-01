@@ -1,6 +1,7 @@
 #include "ui/imgui/screens/settings/SettingsScreen.h"
 #include "app/music/Downloads.h"
 #include "app/music/Lyrics.h"
+#include "app/music/PlaybackSource.h"
 #include "app/player/Player.h"
 #include "app/system/AppInfo.h"
 #include "app/system/Config.h"
@@ -16,7 +17,9 @@
 #include "ui/imgui/panel/UiTheme.h"
 #include "ui/imgui/panel/UiWidgets.h"
 #include "ui/imgui/screens/lyrics/DesktopLyrics.h"
+#include "ui/imgui/screens/lyrics/LyricsAppearance.h"
 #include "ui/imgui/screens/player/PlayerBar.h"
+#include "ui/imgui/screens/player/PlayerShortcuts.h"
 #include "ui/imgui/screens/shell/Appearance.h"
 #include "ui/imgui/screens/shell/FileDialog.h"
 #include "ui/imgui/screens/shell/MainWindow.h"
@@ -25,6 +28,7 @@
 #include "ui/imgui/value/Bind.h"
 #include "ui/imgui/widget/NavItemWidget.h"
 #include "ui/imgui/widget/SelectWidget.h"
+#include "ui/imgui/widget/ShortcutWidget.h"
 #include "ui/imgui/widget/SwatchWidget.h"
 #include "ui/imgui/widget/TextFieldWidget.h"
 #include "ui/imgui/widget/ToggleWidget.h"
@@ -45,6 +49,7 @@ namespace SettingsScreen {
         constexpr float SIDE_W = 140.0f;
         constexpr float NAV_ITEM_H = 30.0f;
         constexpr float NAV_STEP = 32.0f;
+        constexpr float MOBILE_TABS_HEIGHT = 52.0f;
 
         enum Section {
             SECTION_PLAYBACK,
@@ -67,8 +72,29 @@ namespace SettingsScreen {
 
         PageTransition sections(SECTION_PLAYBACK);
 
+        class ShortcutBinding final : public ShortcutValue {
+        public:
+            ShortcutBinding(const std::string& id, PlayerShortcuts::Action action) : ShortcutValue(id), action(action) {}
+
+            std::vector<int> get() override {
+                int key = PlayerShortcuts::binding(action);
+                return key ? std::vector<int>{key} : std::vector<int>{};
+            }
+
+            void set(const std::vector<int>& combos) override {
+                PlayerShortcuts::setBinding(action, combos.empty() ? 0 : combos.front());
+            }
+
+            void reset() override {
+                PlayerShortcuts::reset(action);
+            }
+
+        private:
+            PlayerShortcuts::Action action;
+        };
+
         float mainX() {
-            return Page::left() + SIDE_W + 14.0f;
+            return Page::left() + (MainWindow::mobile ? 0.0f : SIDE_W + 14.0f);
         }
 
         float mainW() {
@@ -77,7 +103,8 @@ namespace SettingsScreen {
 
         void select(const std::string& id, const std::shared_ptr<Choice>& choice, float rowY, bool blocked) {
             SelectWidget widget(id, choice);
-            widget.bounds(Page::controlRight() - SELECT_W, rowY + Page::FIELD_Y, SELECT_W, FIELD_H).block(blocked);
+            const float width = MainWindow::mobile ? 134.0f : SELECT_W;
+            widget.bounds(Page::controlRight() - width, rowY + Page::FIELD_Y, width, FIELD_H).block(blocked);
             widget.paint();
         }
 
@@ -121,7 +148,8 @@ namespace SettingsScreen {
         }
 
         void cardPage(const std::string& id, int rows, bool covered, const std::function<void(float, bool)>& paint) {
-            Page::Scroll body(id, Page::top(), MainWindow::contentBottom() - MainWindow::contentInset() - 14.0f,
+            float top = Page::top() + (MainWindow::mobile ? MOBILE_TABS_HEIGHT : 0.0f);
+            Page::Scroll body(id, top, MainWindow::contentBottom() - MainWindow::contentInset() - 14.0f,
                               rows * Page::ROW_H);
             bool outside = body.begin();
             bool blocked = outside || covered;
@@ -132,6 +160,17 @@ namespace SettingsScreen {
         }
 
         void playbackRows(float y, bool blocked) {
+            using Source = PlaybackSource::Mode;
+            Page::label("音源解析", y);
+            select("settings#playbackSource",
+                   ModeBinding::mapped<Source>(
+                           "settings#playbackSource", PlaybackSource::mode, PlaybackSource::setMode,
+                           {{Source::Auto, "自动"}, {Source::Official, "网易云官方"},
+                            {Source::Org, "GD Studio · 国内"}, {Source::Xyz, "GD Studio · 国际"},
+                            {Source::MusicApi, "GD Studio · API"}}),
+                   y, blocked);
+            y += Page::ROW_H;
+
             Page::label("播放音质", y);
             select("settings#quality",
                    ModeBinding::mapped<int>(
@@ -153,9 +192,41 @@ namespace SettingsScreen {
             toggle(
                     "settings#sounds", [] { return Appearance::uiSounds(); },
                     [](bool on) { Appearance::setUiSounds(on); }, y, blocked);
+            y += Page::ROW_H;
+
+            for (int i = 0; i < PlayerShortcuts::Count; ++i) {
+                auto action = (PlayerShortcuts::Action) i;
+                auto id = "settings#shortcut" + std::to_string(i);
+                Page::label(std::string("快捷键 · ") + PlayerShortcuts::label(action), y);
+                ShortcutWidget widget(id, std::make_shared<ShortcutBinding>(id, action));
+                widget.bounds(Page::controlRight() - SELECT_W, y + Page::FIELD_Y, SELECT_W, FIELD_H).block(blocked);
+                widget.paint();
+                y += Page::ROW_H;
+            }
         }
 
         void lyricsRows(float y, bool blocked) {
+            using namespace LyricsAppearance;
+            Page::label("全屏播放器样式", y);
+            select("settings#lyricPreset",
+                   ModeBinding::mapped<Preset>("settings#lyricPreset", preset, apply,
+                                              {{Preset::Classic, "经典样式"}, {Preset::Fluid, "流体样式"}}, "自定义"),
+                   y, blocked);
+            y += Page::ROW_H;
+            Page::label("全屏背景", y);
+            select("settings#lyricBackground",
+                   ModeBinding::mapped<Background>(
+                           "settings#lyricBackground", [] { return options().background; }, setBackground,
+                           {{Background::Classic, "封面模糊"}, {Background::Fluid, "流体配色"},
+                            {Background::Solid, "纯色"}}),
+                   y, blocked);
+            y += Page::ROW_H;
+            for (const auto& effect : effects) {
+                Page::label(effect.label, y);
+                toggle(effect.key, [effect] { return options().*effect.value; },
+                       [effect](bool on) { setEffect(effect, on); }, y, blocked);
+                y += Page::ROW_H;
+            }
             Page::label("显示歌词翻译", y);
             toggle(
                     "settings#translation", [] { return configFlag("lyricTranslation", true); },
@@ -240,10 +311,11 @@ namespace SettingsScreen {
                 });
             }
             TextFieldWidget field(folder);
-            float fieldX = Page::controlRight() - chooseW - 8.0f - WIDE_FIELD;
-            field.box(fieldX, y + Page::FIELD_Y, WIDE_FIELD, FIELD_H)
+            float fieldWidth = std::min(WIDE_FIELD, Page::controlRight() - mainX() - chooseW - 112.0f);
+            float fieldX = Page::controlRight() - chooseW - 8.0f - fieldWidth;
+            field.box(fieldX, y + Page::FIELD_Y, fieldWidth, FIELD_H)
                     .radius(7.0f)
-                    .bounds(fieldX, y + Page::FIELD_Y, WIDE_FIELD, FIELD_H)
+                    .bounds(fieldX, y + Page::FIELD_Y, fieldWidth, FIELD_H)
                     .block(blocked);
             field.paint();
             y += Page::ROW_H;
@@ -278,6 +350,14 @@ namespace SettingsScreen {
         }
 
         void lookRows(float y, bool blocked) {
+            if constexpr (MainWindow::mobile) {
+                Page::label("屏幕方向", y);
+                select("settings#orientation",
+                       ModeBinding::mapped<bool>("settings#orientation", Appearance::landscapeRequested,
+                                                 Appearance::setLandscape, {{false, "竖屏"}, {true, "横屏"}}),
+                       y, blocked);
+                y += Page::ROW_H;
+            }
             Page::label("主题", y);
             std::vector<std::pair<std::string, std::string>> themes;
             for (const Appearance::Theme& theme : Appearance::themes()) {
@@ -355,18 +435,31 @@ namespace SettingsScreen {
         void drawSection(int section, bool covered) {
             switch (section) {
                 case SECTION_LYRICS:
-                    cardPage("settings#lyrics", DesktopLyrics::supported() ? 6 : 2, covered, lyricsRows);
+                    cardPage("settings#lyrics", (int) LyricsAppearance::effects.size() +
+                                    (DesktopLyrics::supported() ? 8 : 4), covered, lyricsRows);
                     break;
                 case SECTION_DOWNLOADS: cardPage("settings#downloads", 4, covered, downloadRows); break;
                 case SECTION_NETWORK: cardPage("settings#network", 1, covered, networkRows); break;
-                case SECTION_LOOK: cardPage("settings#look", 5, covered, lookRows); break;
+                case SECTION_LOOK: cardPage("settings#look", MainWindow::mobile ? 6 : 5, covered, lookRows); break;
                 case SECTION_ABOUT: cardPage("settings#about", 3, covered, aboutRows); break;
-                default: cardPage("settings#playback", 3, covered, playbackRows); break;
+                default: cardPage("settings#playback", 4 + PlayerShortcuts::Count, covered, playbackRows); break;
             }
         }
 
         void rail(bool covered) {
             float y = Page::top();
+            if constexpr (MainWindow::mobile) {
+                std::vector<std::pair<int, std::string>> tabs;
+                for (const Tab& tab : TABS) {
+                    tabs.emplace_back(tab.section, tab.label);
+                }
+                auto binding = ModeBinding::mapped<int>("settings#mobileTabs", [] { return sections.page; },
+                                                        [](int value) { sections.go(value); }, std::move(tabs));
+                SelectWidget widget("settings#mobileTabs", binding);
+                widget.bounds(Page::left(), y, Page::width(), 44.0f).block(covered);
+                widget.paint();
+                return;
+            }
             for (const Tab& tab : TABS) {
                 NavItemWidget item("settings#tab#" + std::to_string(tab.section), Ui::glyph(tab.glyph), tab.label);
                 item.selected(sections.page == tab.section).bounds(Page::left(), y, SIDE_W, NAV_ITEM_H).block(covered);

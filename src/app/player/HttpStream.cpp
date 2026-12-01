@@ -1,15 +1,18 @@
 #include "app/player/HttpStream.h"
 #include "app/system/Paths.h"
 
+#include <core/network/http_trace.hpp>
 #include <curl/curl.h>
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cstring>
 
 namespace {
     constexpr std::int64_t CHUNK = 256 * 1024;
     constexpr std::int64_t AHEAD = 4 * 1024 * 1024;
+    constexpr std::int64_t PRELOAD_LIMIT = 1024 * 1024;
     constexpr int RETRIES = 4;
 
     std::filesystem::path streamDirectory() {
@@ -51,13 +54,8 @@ namespace {
 
     std::int64_t parseNumber(const char* text, const char* end) {
         std::int64_t value = 0;
-        bool any = false;
-        while (text < end && *text >= '0' && *text <= '9') {
-            value = value * 10 + (*text - '0');
-            text++;
-            any = true;
-        }
-        return any ? value : -1;
+        auto parsed = std::from_chars(text, end, value);
+        return parsed.ec == std::errc{} ? value : -1;
     }
 }
 
@@ -68,7 +66,10 @@ struct HttpStream::Transfer {
     long status = 0;
 };
 
-HttpStream::HttpStream(std::string url, std::int64_t expected) : url(std::move(url)) {
+HttpStream::HttpStream(std::string url, std::int64_t expected, std::string referer, bool preloading)
+    : url(std::move(url)),
+      referer(std::move(referer)),
+      preloading(preloading) {
     static const bool initialized = curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK;
     (void) initialized;
     std::error_code error;
@@ -108,6 +109,14 @@ void HttpStream::abort() {
     {
         std::lock_guard<std::mutex> guard(lock);
         stopping = true;
+    }
+    changed.notify_all();
+}
+
+void HttpStream::finishPreload() {
+    {
+        std::lock_guard guard(lock);
+        preloading = false;
     }
     changed.notify_all();
 }
@@ -182,11 +191,16 @@ size_t HttpStream::onHeader(char* data, size_t size, size_t count, void* user) {
         const char* space = (const char*) std::memchr(data, ' ', length);
         if (space != nullptr) {
             transfer->status = (long) parseNumber(space + 1, end);
+            if (transfer->status == 200) {
+                transfer->offset = 0;
+            } else if (transfer->status == 206) {
+                transfer->offset = transfer->start;
+            }
         }
         return length;
     }
     HttpStream* self = transfer->self;
-    if (startsWith(data, length, "content-range:")) {
+    if (transfer->status == 206 && startsWith(data, length, "content-range:")) {
         const char* slash = (const char*) std::memchr(data, '/', length);
         if (slash != nullptr) {
             std::int64_t whole = parseNumber(slash + 1, end);
@@ -204,7 +218,6 @@ size_t HttpStream::onHeader(char* data, size_t size, size_t count, void* user) {
         if (whole > 0) {
             std::lock_guard<std::mutex> guard(self->lock);
             self->resize(whole);
-            transfer->offset = 0;
         }
     }
     return length;
@@ -217,18 +230,31 @@ size_t HttpStream::onWrite(char* data, size_t size, size_t count, void* user) {
     if (transfer->status >= 400) {
         return 0;
     }
+    if (transfer->status != 200 && transfer->status != 206) {
+        return length;
+    }
     std::unique_lock<std::mutex> guard(self->lock);
     if (self->stopping || self->restart || self->total < 0) {
         return 0;
     }
     std::int64_t room = self->total - transfer->offset;
+    if (self->preloading) {
+        room = std::min(room, PRELOAD_LIMIT - self->preloadBytes);
+    }
     size_t usable = (size_t) std::clamp<std::int64_t>(room, 0, (std::int64_t) length);
-    if (usable > 0 && seekFile(self->file, transfer->offset) && std::fwrite(data, 1, usable, self->file) == usable) {
+    if (usable > 0) {
+        if (!seekFile(self->file, transfer->offset) || std::fwrite(data, 1, usable, self->file) != usable) {
+            return 0;
+        }
         self->mark(transfer->offset, (std::int64_t) usable);
         transfer->offset += (std::int64_t) usable;
         self->cursor = transfer->offset;
+        if (self->preloading) {
+            self->preloadBytes += (std::int64_t) usable;
+        }
     }
-    if (self->farAway()) {
+    if ((self->preloading && self->preloadBytes >= PRELOAD_LIMIT && usable < length) ||
+        (transfer->status == 206 && self->farAway())) {
         self->restart = true;
         guard.unlock();
         self->changed.notify_all();
@@ -246,14 +272,14 @@ int HttpStream::onProgress(void* user, long long, long long, long long, long lon
         return 1;
     }
     std::lock_guard<std::mutex> guard(self->lock);
-    if (self->farAway()) {
+    if (transfer->status == 206 && self->farAway()) {
         self->restart = true;
         return 1;
     }
     return 0;
 }
 
-bool HttpStream::transfer(std::int64_t start, long& status) {
+bool HttpStream::transfer(std::int64_t start, std::int64_t limit, long& status) {
     CURL* curl = curl_easy_init();
     if (curl == nullptr) {
         return false;
@@ -263,14 +289,24 @@ bool HttpStream::transfer(std::int64_t start, long& status) {
     state.start = start;
     state.offset = start;
     std::string range = std::to_string(start) + "-";
+    if (limit > 0) {
+        range += std::to_string(start + limit - 1);
+    }
     curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
     curl_easy_setopt(curl, CURLOPT_RANGE, range.c_str());
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(curl, CURLOPT_SUPPRESS_CONNECT_HEADERS, 1L);
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 10L);
     curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 512L);
     curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 20L);
-    curl_easy_setopt(curl, CURLOPT_USERAGENT, "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36");
+    if (!referer.empty()) {
+        curl_easy_setopt(curl, CURLOPT_REFERER, referer.c_str());
+        curl_easy_setopt(curl, CURLOPT_USERAGENT, "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                                                 "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15");
+    } else {
+        curl_easy_setopt(curl, CURLOPT_USERAGENT, "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36");
+    }
     curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, &HttpStream::onHeader);
     curl_easy_setopt(curl, CURLOPT_HEADERDATA, &state);
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, &HttpStream::onWrite);
@@ -278,20 +314,25 @@ bool HttpStream::transfer(std::int64_t start, long& status) {
     curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
     curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, &HttpStream::onProgress);
     curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &state);
+    using b_music_base_ncm::http_trace::Request;
+    const Request trace(Request::Kind::Audio, "GET", url);
     CURLcode code = curl_easy_perform(curl);
     long response = 0;
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response);
     curl_easy_cleanup(curl);
     status = response != 0 ? response : state.status;
-    return code == CURLE_OK && status < 400;
+    trace.finish(status, code);
+    return code == CURLE_OK && (status == 200 || status == 206) && state.offset > start;
 }
 
 void HttpStream::run() {
     int failures = 0;
     while (true) {
         std::int64_t start = 0;
+        std::int64_t limit = 0;
         {
             std::unique_lock<std::mutex> guard(lock);
+            changed.wait(guard, [this] { return stopping || !preloading || preloadBytes < PRELOAD_LIMIT; });
             if (stopping) {
                 return;
             }
@@ -303,9 +344,10 @@ void HttpStream::run() {
             }
             restart = false;
             cursor = start;
+            limit = preloading ? PRELOAD_LIMIT - preloadBytes : 0;
         }
         long status = 0;
-        bool ok = transfer(start, status);
+        bool ok = transfer(start, limit, status);
         std::unique_lock<std::mutex> guard(lock);
         cursor = -1;
         if (stopping) {

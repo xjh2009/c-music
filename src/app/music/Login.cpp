@@ -3,6 +3,7 @@
 #include "app/music/MusicApi.h"
 #include "app/system/Notices.h"
 
+#include <charconv>
 #include <chrono>
 #include <optional>
 #include <utility>
@@ -193,6 +194,37 @@ namespace Login {
         attempt([email,
                  password](MusicApi::Client& client) { return loginError(client.login_with_email(email, password)); },
                 false);
+    }
+
+    void withUid(const std::string& text, std::function<void()> done) {
+        if (working || !MusicApi::ready() || Account::restoring()) {
+            return;
+        }
+        std::int64_t uid = 0;
+        const char* end = text.data() + text.size();
+        const auto parsed = std::from_chars(text.data(), end, uid);
+        if (parsed.ec != std::errc{} || parsed.ptr != end || uid <= 0) {
+            report("请输入有效的数字 UID");
+            return;
+        }
+        stopQr();
+        working = true;
+        failure.clear();
+        using b_music_base_ncm::UserDetailResult;
+        MusicApi::request<UserDetailResult>(
+                [uid](MusicApi::Client& client) { return client.get_user_detail(uid, true); },
+                [uid, done = std::move(done)](MusicApi::Result<UserDetailResult> result) {
+                    working = false;
+                    if (!result) {
+                        failure = messageOf(result.error());
+                    } else if (result->code != 200 || result->profile.user_id != uid) {
+                        failure = "无法读取该 UID 的公开资料";
+                    } else {
+                        Account::useUid(result->profile);
+                        Notices::add(Notices::Kind::Done, "正在加载公开歌单", 2500);
+                        done();
+                    }
+                });
     }
 
     bool canImport() {

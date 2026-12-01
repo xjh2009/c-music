@@ -14,7 +14,7 @@
 
 class HttpStream : public ByteSource {
 public:
-    HttpStream(std::string url, std::int64_t expected);
+    HttpStream(std::string url, std::int64_t expected, std::string referer = {}, bool preloading = false);
     ~HttpStream() override;
     HttpStream(const HttpStream&) = delete;
     HttpStream& operator=(const HttpStream&) = delete;
@@ -27,12 +27,13 @@ public:
     float buffered() override;
     bool failed() override;
     void abort() override;
+    void finishPreload();
 
 private:
     struct Transfer;
 
     void run();
-    bool transfer(std::int64_t start, long& status);
+    bool transfer(std::int64_t start, std::int64_t limit, long& status);
     void resize(std::int64_t length);
     std::int64_t chunkLength(size_t chunk) const;
     std::int64_t nextMissing(std::int64_t from) const;
@@ -45,6 +46,7 @@ private:
     static int onProgress(void* user, long long total, long long now, long long upTotal, long long upNow);
 
     std::string url;
+    std::string referer;
     std::filesystem::path path;
     std::FILE* file = nullptr;
     mutable std::mutex lock;
@@ -54,6 +56,8 @@ private:
     std::int64_t position = 0;
     std::int64_t cursor = -1;
     bool failure = false;
+    bool preloading = false;
+    std::int64_t preloadBytes = 0;
     std::atomic<bool> stopping{false};
     std::atomic<bool> restart{false};
     std::thread worker;

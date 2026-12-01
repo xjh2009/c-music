@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <string>
 
 namespace Login {
@@ -24,6 +25,7 @@ namespace Login {
     void withPassword(const std::string& phone, const std::string& password);
     void withCaptcha(const std::string& phone, const std::string& captcha);
     void withEmail(const std::string& email, const std::string& password);
+    void withUid(const std::string& uid, std::function<void()> done);
     struct LocalAccount {
         bool found = false;
         std::string nickname;

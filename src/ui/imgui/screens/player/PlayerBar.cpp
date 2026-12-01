@@ -17,6 +17,7 @@
 
 #include "ui/imgui/menu/MenuItems.h"
 #include "ui/imgui/panel/NewUi.h"
+#include "ui/imgui/panel/TouchInput.h"
 #include "ui/imgui/panel/UiCommon.h"
 #include "ui/imgui/panel/UiCursor.h"
 #include "ui/imgui/panel/UiFont.h"
@@ -37,8 +38,8 @@ namespace PlayerBar {
         constexpr float PAD = 14.0f;
         constexpr float COVER = 44.0f;
         constexpr float COVER_RADIUS = 8.0f;
-        constexpr float PLAY_SIZE = 18.0f;
-        constexpr float STEP = 36.0f;
+        constexpr float PLAY_SIZE = MainWindow::mobile ? 23.0f : 18.0f;
+        constexpr float STEP = MainWindow::mobile ? 52.0f : 36.0f;
         constexpr float CONTROLS_HALF = STEP * 2.0f + 12.0f;
         constexpr float ZONE_GAP = 16.0f;
         constexpr float ICON_SIZE = 15.0f;
@@ -243,12 +244,7 @@ namespace PlayerBar {
                 VolumePopup::toggle(volumeX, cy - HIT * 0.5f - 4.0f);
             }
             if (!blocked && NewUi::hit(volumeX - HIT * 0.5f, cy - HIT * 0.5f, HIT, HIT) && NewUi::wheel() != 0.0f) {
-                float base = Player::muted() ? 0.0f : Player::volume();
-                Player::setVolume(std::clamp(base + NewUi::wheel() * 0.05f, 0.0f, 1.0f));
-                if (Player::muted()) {
-                    Player::setMuted(false);
-                }
-                Player::remember();
+                Player::adjustVolume(NewUi::wheel() * 0.05f);
             }
             return volumeX;
         }
@@ -314,8 +310,13 @@ namespace PlayerBar {
             Drag& drag = drags[id];
             double duration = Player::duration();
             bool usable = duration > 0.0 && !blocked;
-            bool hovered = usable && NewUi::hit(x, y - 3.0f, w, BAND_HIT);
-            if (usable && NewUi::press(x, y - 3.0f, w, BAND_HIT)) {
+            const float hitHeight = MainWindow::mobile ? 22.0f : BAND_HIT;
+            const float hitTop = MainWindow::mobile ? y : y - 3.0f;
+            if (usable) {
+                TouchInput::dragArea(x, hitTop, w, hitHeight);
+            }
+            bool hovered = usable && NewUi::hit(x, hitTop, w, hitHeight);
+            if (usable && NewUi::press(x, hitTop, w, hitHeight)) {
                 drag.active = true;
             }
             bool released = false;
@@ -342,8 +343,37 @@ namespace PlayerBar {
             if (hovered || drag.active) {
                 UiCursor::hand();
             }
-            if (released) {
+            if (released && !TouchInput::dragCancelled()) {
                 Player::seek(drag.value * duration);
+            }
+        }
+
+        void mobileBar(const MusicSearch::Song& song) {
+            const float w = MainWindow::width();
+            const float y = top();
+            const float cy = y + 43.0f;
+            const bool blocked = NewUi::overlayCoversMouse();
+            UiRender::rect(0.0f, y, w, DOCK_HEIGHT, tinted(song, UiTheme::sidebar(), DOCK_MIX, 255));
+            line(0.0f, y, w, blocked);
+            MusicRows::cover(song.cover, 12.0f, cy - 20.0f, 40.0f, 7.0f, Icon::MUSIC);
+            const float buttons = song.id > 0 ? 144.0f : 96.0f;
+            const float metadataW = std::max(0.0f, w - buttons - 70.0f);
+            UiRender::textLine(UiFont::fitEnd(song.name, UiFont::STRONG, 14.0f, metadataW),
+                               62.0f, cy - 20.0f, 22.0f, UiTheme::textPrimary(), UiFont::STRONG, 14.0f);
+            UiRender::textLine(UiFont::fitEnd(song.artists, UiFont::MEDIUM, 12.0f, metadataW),
+                               62.0f, cy + 1.0f, 18.0f, UiTheme::textMuted(), UiFont::MEDIUM, 12.0f);
+            if (!blocked && NewUi::click(0.0f, y + 22.0f, w - buttons, DOCK_HEIGHT - 22.0f)) {
+                LyricsPage::open();
+            }
+            const float playX = song.id > 0 ? w - 120.0f : w - 72.0f;
+            playButton("player#mobile", playX, cy, blocked, UiTheme::textPrimary(), UiTheme::textPrimary());
+            if (song.id > 0 && MusicRows::commentButton("player#mobileComment", w - 72.0f, cy, 19.0f, blocked,
+                                                      Comments::countLabel(Comments::Kind::Song, song.id))) {
+                MainWindow::showSong(song);
+            }
+            if (MusicRows::shapeButton("player#mobileQueue", (int) SvgIcon::Shape::ListMusic, "播放列表",
+                                       w - 24.0f, cy, 22.0f, UiTheme::textSecondary(), UiTheme::textPrimary(), blocked)) {
+                QueuePanel::toggle();
             }
         }
 
@@ -452,6 +482,9 @@ namespace PlayerBar {
     }
 
     bool docked() {
+        if constexpr (MainWindow::mobile) {
+            return true;
+        }
         if (dockState < 0) {
             dockState = Config::data().value("playerBarMode", std::string("docked")) == "floating" ? 0 : 1;
         }
@@ -469,6 +502,9 @@ namespace PlayerBar {
     }
 
     float top() {
+        if constexpr (MainWindow::mobile) {
+            return MainWindow::height() - MainWindow::MOBILE_NAV_HEIGHT - DOCK_HEIGHT;
+        }
         return docked() ? MainWindow::height() - DOCK_HEIGHT : MainWindow::height() - MARGIN - HEIGHT;
     }
 
@@ -483,6 +519,12 @@ namespace PlayerBar {
 
     void draw() {
         const MusicSearch::Song* song = Player::current();
+        if constexpr (MainWindow::mobile) {
+            if (song != nullptr) {
+                mobileBar(*song);
+            }
+            return;
+        }
         bool blocked = false;
         if (docked()) {
             float x = 0.0f;

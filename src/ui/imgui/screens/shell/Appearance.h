@@ -5,6 +5,8 @@
 #include <vector>
 
 namespace Appearance {
+    bool landscapeRequested();
+    void setLandscape(bool landscape);
 
     struct Theme {
         std::string key;

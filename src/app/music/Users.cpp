@@ -1,4 +1,5 @@
 #include "app/music/Users.h"
+#include "app/music/Account.h"
 #include "app/music/MusicApi.h"
 #include "app/system/Notices.h"
 
@@ -67,8 +68,9 @@ namespace Users {
             entry->loading = true;
             entry->problem.clear();
             int serial = generation;
+            bool publicOnly = !Account::signedIn();
             MusicApi::request<b_music_base_ncm::UserDetailResult>(
-                    [id](MusicApi::Client& client) { return client.get_user_detail(id); },
+                    [id, publicOnly](MusicApi::Client& client) { return client.get_user_detail(id, publicOnly); },
                     [id, serial](MusicApi::Result<b_music_base_ncm::UserDetailResult> result) {
                         Detail* entry = serial == generation ? find(id) : nullptr;
                         if (entry == nullptr) {
@@ -186,9 +188,12 @@ namespace Users {
         list.problem.clear();
         int offset = list.offset;
         int serial = generation;
+        bool publicOnly = !Account::signedIn();
         MusicApi::request<b_music_base_ncm::UserPlaylistsResult>(
-                [id, offset](MusicApi::Client& client) { return client.get_user_playlists(id, PLAYLIST_PAGE, offset); },
-                [id, offset, serial](MusicApi::Result<b_music_base_ncm::UserPlaylistsResult> result) {
+                [id, offset, publicOnly](MusicApi::Client& client) {
+                    return client.get_user_playlists(id, PLAYLIST_PAGE, offset, publicOnly);
+                },
+                [id, offset, serial, publicOnly](MusicApi::Result<b_music_base_ncm::UserPlaylistsResult> result) {
                     auto found = serial == generation ? playlistLists.find(id) : playlistLists.end();
                     if (found == playlistLists.end() || found->second.offset != offset) {
                         return;
@@ -201,6 +206,9 @@ namespace Users {
                         return;
                     }
                     for (const b_music_base_ncm::PlaylistSummary& summary : result->playlists) {
+                        if (summary.id <= 0 || (publicOnly && summary.privacy != 0)) {
+                            continue;
+                        }
                         MusicSearch::Playlist playlist = MusicSearch::playlistFrom(summary);
                         if (summary.creator.user_id == id) {
                             list.created.push_back(std::move(playlist));

@@ -25,9 +25,11 @@ namespace MusicApi {
     Client& client();
     void post(Work work, AsyncTasks::Failure fail);
     bool hasSession();
+    unsigned sessionVersion();
     std::string describe(const b_music_base_ncm::Error& error);
-    void saveSession();
-    void endSession(bool logout);
+    bool switchSession(const std::string& name);
+    bool saveSession(const std::string& name);
+    void endSession(const std::string& name, bool logout);
 
     template <class T>
     void request(std::function<Result<T>(Client&)> call, std::function<void(Result<T>)> done) {

@@ -10,4 +10,5 @@ namespace LyricsPage {
     float progress();
     bool covering();
     void draw();
+    void shutdown();
 }

@@ -48,15 +48,6 @@ namespace VolumePopup {
             closedAt = ImGui::GetTime();
         }
 
-        void nudge(float amount) {
-            float base = Player::muted() ? 0.0f : Player::volume();
-            Player::setVolume(std::clamp(base + amount, 0.0f, 1.0f));
-            if (Player::muted()) {
-                Player::setMuted(false);
-            }
-            Player::remember();
-        }
-
         void paint();
 
         class Layer final : public Overlay {
@@ -81,7 +72,7 @@ namespace VolumePopup {
                 if (!contains(mx, my) && !overIcon) {
                     return false;
                 }
-                nudge((float) amount * WHEEL_STEP);
+                Player::adjustVolume((float) amount * WHEEL_STEP);
                 return true;
             }
 

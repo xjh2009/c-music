@@ -867,11 +867,19 @@ Result<bool> CloudMusicClient::share_resource(std::string_view type,
   return true;
 }
 
-Result<UserDetailResult> CloudMusicClient::get_user_detail(std::int64_t uid) {
+Result<UserDetailResult> CloudMusicClient::get_user_detail(std::int64_t uid,
+                                                           bool public_only) {
+  const auto path = "/api/v1/user/detail/" + std::to_string(uid);
   const auto opts =
-      make_endpoint_options("/api/v1/user/detail/" + std::to_string(uid), "{}",
-                            EncryptionMode::Weapi, false);
-  BMN_TRY_ASSIGN(const auto resp, http_.api_request(opts));
+      make_endpoint_options(path, "{}", EncryptionMode::Weapi, false);
+  BMN_TRY_ASSIGN(const auto resp,
+                 public_only
+                     ? http_.raw_request(
+                           HttpMethod::Get, "https://music.163.com" + path, {},
+                           {{"Referer", "https://music.163.com/"},
+                            {"User-Agent", HttpClient::choose_user_agent(
+                                               UserAgentType::Pc, {})}})
+                     : http_.api_request(opts));
   BMN_TRY_ASSIGN(const auto doc, parse_response_json(resp, "get_user_detail"));
 
   UserDetailResult out{};

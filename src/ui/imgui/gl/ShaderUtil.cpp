@@ -89,7 +89,20 @@ namespace ShaderUtil {
 
     static GLuint compileStage(GLenum type, const char* const* sources, int count) {
         GLuint shader = CreateShader(type);
+#if defined(__ANDROID__)
+        std::string source;
+        for (int i = 0; i < count; ++i) {
+            source += sources[i];
+        }
+        if (source.starts_with("#version 150 core")) {
+            constexpr auto esHeader = "#version 300 es\nprecision highp float;\nprecision highp int;";
+            source.replace(0, source.find('\n'), esHeader);
+        }
+        const char* esSource = source.c_str();
+        ShaderSource(shader, 1, &esSource, nullptr);
+#else
         ShaderSource(shader, count, sources, nullptr);
+#endif
         CompileShader(shader);
         GLint status = 0;
         GetShaderiv(shader, UGL_COMPILE_STATUS, &status);

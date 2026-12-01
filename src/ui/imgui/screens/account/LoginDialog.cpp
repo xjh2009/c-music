@@ -36,12 +36,13 @@ namespace LoginDialog {
 
     namespace {
         const char* const DIALOG = "login";
+        const char* const UID = "login#uid";
         const char* const PHONE = "login#phone";
         const char* const PASSWORD = "login#password";
         const char* const CAPTCHA = "login#captcha";
         const char* const EMAIL = "login#email";
         const char* const EMAIL_PASSWORD = "login#emailPassword";
-        constexpr float WIDTH = 360.0f;
+        constexpr float WIDTH = 408.0f;
         constexpr float PAD = Dialog::PAD;
         constexpr float FIELD = 30.0f;
         constexpr float GAP = 10.0f;
@@ -58,11 +59,12 @@ namespace LoginDialog {
         constexpr float AVATAR = 36.0f;
         constexpr int QUIET = 2;
 
-        enum Mode { MODE_QR, MODE_PHONE, MODE_EMAIL, MODE_COUNT };
+        enum Mode { MODE_UID, MODE_QR, MODE_PHONE, MODE_EMAIL, MODE_COUNT };
 
-        const char* const MODE_LABELS[MODE_COUNT] = {"扫码登录", "手机号登录", "邮箱登录"};
+        const char* const MODE_LABELS[MODE_COUNT] = {"UID", "扫码登录", "手机号登录", "邮箱登录"};
 
-        Mode mode = MODE_QR;
+        Mode mode = MODE_UID;
+        std::string uid;
         bool captchaMode = false;
         std::string phone;
         std::string password;
@@ -202,6 +204,9 @@ namespace LoginDialog {
         }
 
         std::shared_ptr<TextBinding> bindingOf(const std::string& owner) {
+            if (owner == UID) {
+                return field(UID, &uid, nullptr, 19, false);
+            }
             if (owner == PASSWORD) {
                 return field(PASSWORD, &password, nullptr, 128, true);
             }
@@ -219,6 +224,14 @@ namespace LoginDialog {
 
         void submit() {
             if (Login::busy()) {
+                return;
+            }
+            if (mode == MODE_UID) {
+                Login::withUid(Ui::trim(live(UID, uid)), [] {
+                    if (Dialog::isOpen(DIALOG)) {
+                        Dialog::close();
+                    }
+                });
                 return;
             }
             if (mode == MODE_EMAIL) {
@@ -271,9 +284,10 @@ namespace LoginDialog {
             mode = next;
             Login::clearProblem();
             if (mode == MODE_QR) {
+                Login::findLocalAccount();
                 Login::startQr();
             } else {
-                focusNext = mode == MODE_PHONE ? PHONE : EMAIL;
+                focusNext = mode == MODE_UID ? UID : mode == MODE_PHONE ? PHONE : EMAIL;
             }
         }
 
@@ -452,6 +466,13 @@ namespace LoginDialog {
                 }
                 cy += LABEL + LABEL_GAP;
             };
+            if (mode == MODE_UID) {
+                label("网易云 UID · 读取公开资料和歌单");
+                if (draw) {
+                    fieldBox(bindingOf(UID), left, cy, width, working);
+                }
+                return cy + FIELD;
+            }
             if (mode == MODE_EMAIL) {
                 label("邮箱");
                 if (draw) {
@@ -549,12 +570,13 @@ namespace LoginDialog {
             if (mode != MODE_QR) {
                 cy += BUTTON_GAP;
                 if (draw) {
-                    if (Page::button("login#submit", working ? std::string() : std::string("登录"), left, cy, width,
+                    std::string action = mode == MODE_UID ? "加载公开歌单" : "登录";
+                    if (Page::button("login#submit", working ? std::string() : action, left, cy, width,
                                      true, working, 0, FIELD)) {
                         submit();
                     }
                     if (working) {
-                        busyLabel("正在登录", left, cy, width);
+                        busyLabel(mode == MODE_UID ? "正在读取" : "正在登录", left, cy, width);
                     }
                 }
                 cy += FIELD;
@@ -585,8 +607,9 @@ namespace LoginDialog {
         }
     }
 
-    void open() {
+    void open(bool changeUid) {
         submitRequested = false;
+        mode = Account::usingUid() && !changeUid ? MODE_PHONE : MODE_UID;
         UiState::remove("login#height");
         Dialog::open(DIALOG, WIDTH, heightOf(), body, [] {
             Login::stopQr();
@@ -595,11 +618,6 @@ namespace LoginDialog {
         });
         Login::clearProblem();
         UiState::remove("login#local");
-        Login::findLocalAccount();
-        if (mode == MODE_QR) {
-            Login::startQr();
-        } else {
-            focusNext = mode == MODE_PHONE ? PHONE : EMAIL;
-        }
+        focusNext = mode == MODE_UID ? UID : PHONE;
     }
 }

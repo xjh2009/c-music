@@ -73,11 +73,11 @@ namespace Page {
     }
 
     float left() {
-        return MainWindow::sidebarWidth() + GUTTER;
+        return MainWindow::mobile ? 16.0f : MainWindow::sidebarWidth() + GUTTER;
     }
 
     float right() {
-        return MainWindow::width() - RIGHT_MARGIN;
+        return MainWindow::width() - (MainWindow::mobile ? 16.0f : RIGHT_MARGIN);
     }
 
     float width() {

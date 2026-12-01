@@ -186,6 +186,7 @@ struct PlaylistSummary {
   int track_count = 0;
   bool subscribed = false;
   int special_type = 0;
+  int privacy = 0;
 };
 
 struct UserPlaylistsResult {

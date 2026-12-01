@@ -26,6 +26,7 @@ public:
     std::function<bool(int x, int y)> isDragArea;
     bool resizable = false;
     bool framed = false;
+    bool backgrounded = false;
     bool quitOnDestroy = true;
     std::function<void()> onClose;
     std::function<void()> onModalFrame;

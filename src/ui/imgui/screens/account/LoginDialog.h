@@ -2,5 +2,5 @@
 
 namespace LoginDialog {
 
-    void open();
+    void open(bool changeUid = false);
 }

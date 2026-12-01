@@ -1,11 +1,15 @@
 #include "ui/imgui/screens/shell/ImGuiApp.h"
 #include "ui/imgui/screens/lyrics/DesktopLyrics.h"
+#include "ui/imgui/screens/lyrics/LyricsPage.h"
+#include "ui/imgui/screens/player/PlayerShortcuts.h"
+#include "ui/imgui/screens/player/WindowsMediaControls.h"
 #include "ui/imgui/screens/shell/Appearance.h"
 #include "ui/imgui/screens/shell/BorderlessWindow.h"
 #include "ui/imgui/screens/shell/Covers.h"
 #include "ui/imgui/screens/shell/Logo.h"
 #include "ui/imgui/screens/shell/SvgIcon.h"
 #include "ui/imgui/screens/shell/MainWindow.h"
+#include "ui/imgui/screens/shell/TaskbarProgress.h"
 #include "ui/imgui/screens/shell/Page.h"
 #include "ui/imgui/screens/theme/ThemeAssets.h"
 #include "ui/imgui/screens/theme/ThemeEffects.h"
@@ -47,7 +51,7 @@ namespace {
     constexpr double BACKGROUND_FRAME_MS = 1000.0 / 30.0;
     constexpr double IDLE_FRAME_MS = 100.0;
     constexpr double INPUT_GRACE_MS = 600.0;
-    constexpr double MODAL_FRAME_MS = 1000.0 / 60.0;
+    constexpr double MIN_FRAME_MS = 1000.0 / 60.0;
     constexpr double MODAL_IDLE_MS = 100.0;
     constexpr double SIGHT_CHECK_MS = 250.0;
 
@@ -127,26 +131,20 @@ namespace {
 
     void sleepUntil(std::chrono::steady_clock::time_point started, double frameMs) {
         double wait = frameMs - sinceMs(started);
-        if (wait < 0.5) {
+        if (wait <= 0.0) {
             return;
         }
         static HANDLE timer =
                 CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
         if (timer != nullptr) {
             LARGE_INTEGER due;
-            due.QuadPart = -(LONGLONG) (wait * 10000.0);
+            due.QuadPart = -(LONGLONG) std::ceil(wait * 10000.0);
             if (SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) {
                 WaitForSingleObject(timer, (DWORD) wait + 5);
                 return;
             }
         }
-        Sleep((DWORD) wait);
-    }
-
-    void holdUntil(std::chrono::steady_clock::time_point started, double frameMs) {
-        if (sinceMs(started) < frameMs * 0.75) {
-            sleepUntil(started, frameMs - 0.3);
-        }
+        Sleep((DWORD) std::ceil(wait));
     }
 
     double refreshMs(HWND hwnd) {
@@ -157,9 +155,9 @@ namespace {
         mode.dmSize = sizeof(mode);
         if (GetMonitorInfoW(monitor, &info) && EnumDisplaySettingsW(info.szDevice, ENUM_CURRENT_SETTINGS, &mode) &&
             mode.dmDisplayFrequency > 1) {
-            return 1000.0 / mode.dmDisplayFrequency;
+            return std::max(MIN_FRAME_MS, 1000.0 / mode.dmDisplayFrequency);
         }
-        return 1000.0 / 60.0;
+        return MIN_FRAME_MS;
     }
 
     void releaseMemory() {
@@ -246,7 +244,7 @@ namespace ImGuiApp {
         if (!window.create(Text::widen(Appearance::windowTitle()), pixels(startW, scale), pixels(startH, scale))) {
             return 1;
         }
-        window.setVsync(true);
+        window.setVsync(false);
         window.setMinimumSize(pixels(MainWindow::MIN_WIDTH, scale), pixels(MainWindow::MIN_HEIGHT, scale));
 
         IMGUI_CHECKVERSION();
@@ -260,6 +258,16 @@ namespace ImGuiApp {
         ThemeShaders::startup();
         MainWindow::init();
         Services::start();
+        WindowsMediaControls::start(window.hwnd);
+        PlayerShortcuts::start(window.hwnd);
+        TaskbarProgress taskbar(window.hwnd);
+        window.onMessage = [&taskbar](UINT message, WPARAM wParam, LPARAM, LRESULT& result) {
+            if (!taskbar.handle(message) && (message != WM_HOTKEY || !PlayerShortcuts::handle((int) wParam))) {
+                return false;
+            }
+            result = 0;
+            return true;
+        };
         window.imguiContext = ImGui::GetCurrentContext();
         DesktopLyrics::setHost(window.hwnd);
         bool shown = false;
@@ -271,8 +279,19 @@ namespace ImGuiApp {
         int framesSinceRefresh = 0;
         bool sighted = true;
         auto lastSight = std::chrono::steady_clock::now();
+        auto lastFrame = lastSight - std::chrono::seconds(1);
+        auto pace = [&]() {
+            sleepUntil(lastFrame, frameMs);
+            lastFrame = std::chrono::steady_clock::now();
+        };
+        auto pollPlayback = [&]() {
+            Services::poll();
+            WindowsMediaControls::poll();
+            taskbar.poll();
+        };
 
         auto frame = [&]() {
+            pace();
             ThemeRuntime::commit();
             ThemeFonts::sync();
             ThemeSounds::sync();
@@ -300,7 +319,7 @@ namespace ImGuiApp {
             if (interacted()) {
                 lastInput = std::chrono::steady_clock::now();
             }
-            Services::poll();
+            pollPlayback();
             ThemeAssets::poll();
             Covers::poll();
             ThemeShaders::frame();
@@ -309,6 +328,7 @@ namespace ImGuiApp {
             UiRender::uiScale = scale / (float) UiRender::guiScale();
             UiRender::begin(ImGui::GetForegroundDrawList());
             NewUi::render(MainWindow::draw);
+            PlayerShortcuts::frame();
             Page::forgetHidden();
             UiRender::end();
             if (NewUi::caretFrame == NewUi::frameCounter) {
@@ -357,7 +377,7 @@ namespace ImGuiApp {
         window.onModalFrame = [&]() {
             bool resized = window.width != modalWidth || window.height != modalHeight;
             double gap =
-                    UiState::animating() || Notifications::active() ? std::max(frameMs, MODAL_FRAME_MS) : MODAL_IDLE_MS;
+                    UiState::animating() || Notifications::active() ? frameMs : MODAL_IDLE_MS;
             if (!window.preparingResize() && !resized && sinceMs(lastModal) < gap) {
                 return;
             }
@@ -370,14 +390,18 @@ namespace ImGuiApp {
             if (Appearance::rememberWindow() && IsWindowVisible(window.hwnd)) {
                 storeWindow(window, scale);
             }
+            PlayerShortcuts::stop();
+            taskbar.stop();
+            WindowsMediaControls::stop();
             DestroyWindow(window.hwnd);
         };
 
         auto lightFrame = [&]() {
+            pace();
             ImGui_ImplOpenGL3_NewFrame();
             ImGui_ImplWin32_NewFrame();
             ImGui::NewFrame();
-            Services::poll();
+            pollPlayback();
             DesktopLyrics::frame(dpiScale);
             ImGui::EndFrame();
         };
@@ -387,6 +411,7 @@ namespace ImGuiApp {
         while (window.pumpMessages()) {
             auto started = std::chrono::steady_clock::now();
             if (window.minimized() || (shown && !IsWindowVisible(window.hwnd))) {
+                PlayerShortcuts::frame();
                 if (!released) {
                     released = true;
                     releaseMemory();
@@ -395,11 +420,10 @@ namespace ImGuiApp {
                     lastOverlay = started;
                     lightFrame();
                     if (DesktopLyrics::busy()) {
-                        holdUntil(started, frameMs);
                         continue;
                     }
                 } else {
-                    Services::poll();
+                    pollPlayback();
                 }
                 Sleep(10);
                 continue;
@@ -407,7 +431,6 @@ namespace ImGuiApp {
             bool waiting = GImGui != nullptr && GImGui->InputEventsQueue.Size > 0;
             if (!waiting && started < nextMain && DesktopLyrics::busy()) {
                 lightFrame();
-                holdUntil(started, frameMs);
                 continue;
             }
             frame();
@@ -444,8 +467,9 @@ namespace ImGuiApp {
                     std::chrono::duration_cast<std::chrono::steady_clock::duration>(
                                std::chrono::duration<double, std::milli>(mainGap));
             if (full || DesktopLyrics::busy()) {
-                holdUntil(started, frameMs);
-            } else if (themeMs > 0.0) {
+                continue;
+            }
+            if (themeMs > 0.0) {
                 sleepUntil(started, std::max(frameMs, themeMs));
             } else {
                 sleepUntil(started, BACKGROUND_FRAME_MS);
@@ -457,11 +481,16 @@ namespace ImGuiApp {
 
         window.onModalFrame = nullptr;
         window.onClose = nullptr;
+        window.onMessage = nullptr;
+        PlayerShortcuts::stop();
+        taskbar.stop();
+        WindowsMediaControls::stop();
         Config::save();
 
         DesktopLyrics::shutdown();
         UiImages::shutdown();
         Covers::shutdown();
+        LyricsPage::shutdown();
         Logo::shutdown();
         SvgIcon::shutdown();
         ThemeAssets::shutdown();

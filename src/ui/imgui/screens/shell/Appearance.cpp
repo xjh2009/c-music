@@ -12,7 +12,47 @@
 #include <charconv>
 #include <cstdio>
 
+#if defined(__ANDROID__)
+#include <SDL3/SDL_system.h>
+#include <jni.h>
+#endif
+
 namespace Appearance {
+
+    bool landscapeRequested() {
+        return Json::boolean(Config::data(), "androidLandscape");
+    }
+
+    void setLandscape(bool landscape) {
+#if defined(__ANDROID__)
+        auto* env = static_cast<JNIEnv*>(SDL_GetAndroidJNIEnv());
+        if (!env) {
+            return;
+        }
+        auto activity = static_cast<jobject>(SDL_GetAndroidActivity());
+        if (!activity) {
+            return;
+        }
+        auto type = env->GetObjectClass(activity);
+        if (type) {
+            if (auto method = env->GetMethodID(type, "setLandscapeMode", "(Z)V")) {
+                env->CallVoidMethod(activity, method, landscape ? JNI_TRUE : JNI_FALSE);
+            }
+            env->DeleteLocalRef(type);
+        }
+        env->DeleteLocalRef(activity);
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            return;
+        }
+        if (type) {
+            Config::data()["androidLandscape"] = landscape;
+            Config::save();
+        }
+#else
+        (void)landscape;
+#endif
+    }
 
     namespace {
         constexpr uint32_t DEFAULT_ACCENT = 0xFF4F7DFFu;
@@ -146,8 +186,12 @@ namespace Appearance {
     }
 
     bool systemFrameRunning() {
+#if defined(__ANDROID__)
+        return true;
+#else
         static const bool running = systemFrame();
         return running;
+#endif
     }
 
     std::string windowTitle() {

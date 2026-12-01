@@ -2,7 +2,9 @@
 #include "app/system/AppInfo.h"
 #include "app/system/Text.h"
 
-#if defined(_WIN32)
+#if defined(__ANDROID__)
+#include <SDL3/SDL_system.h>
+#elif defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -24,7 +26,10 @@ namespace Paths {
 
     namespace {
         std::filesystem::path findDataDirectory() {
-#if defined(_WIN32)
+#if defined(__ANDROID__)
+            const char* internal = SDL_GetAndroidInternalStoragePath();
+            return internal != nullptr ? std::filesystem::path(internal) : std::filesystem::path();
+#elif defined(_WIN32)
             PWSTR raw = nullptr;
             std::filesystem::path base;
             if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, KF_FLAG_CREATE, nullptr, &raw)) &&

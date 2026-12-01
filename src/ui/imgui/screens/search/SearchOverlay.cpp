@@ -1,5 +1,6 @@
 #include "ui/imgui/screens/search/SearchOverlay.h"
 #include "app/system/Notices.h"
+#include "app/system/Config.h"
 #include "app/music/MusicApi.h"
 #include "app/music/Links.h"
 #include "ui/imgui/panel/Icon.h"
@@ -24,6 +25,7 @@
 #include "imgui.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <functional>
@@ -34,6 +36,52 @@ namespace SearchOverlay {
     namespace {
         constexpr size_t PASTE_JUMP = 8;
         std::string lastQuery;
+        constexpr size_t HISTORY_LIMIT = 12;
+
+        std::vector<std::string> history() {
+            std::vector<std::string> out;
+            auto stored = Config::data().find("searchHistory");
+            if (stored != Config::data().end() && stored->is_array()) {
+                for (const auto& value : *stored) {
+                    if (value.is_string() && out.size() < HISTORY_LIMIT) {
+                        out.push_back(value.get<std::string>());
+                    }
+                }
+            }
+            return out;
+        }
+
+        void remember(const std::string& query) {
+            auto list = history();
+            std::erase(list, query);
+            list.insert(list.begin(), query);
+            list.resize(std::min(list.size(), HISTORY_LIMIT));
+            Config::data()["searchHistory"] = std::move(list);
+            Config::save();
+        }
+
+        std::int64_t numericId(std::string_view value) {
+            if (value.empty() || value.front() < '0' || value.front() > '9') {
+                return 0;
+            }
+            std::int64_t id = 0;
+            auto end = value.data() + value.size();
+            auto parsed = std::from_chars(value.data(), end, id);
+            return parsed.ec == std::errc{} && parsed.ptr == end ? id : 0;
+        }
+
+        Links::Target typedId(const std::string& query) {
+            for (const auto& [prefix, kind] : {std::pair{"song:", Links::Kind::Song},
+                                              std::pair{"playlist:", Links::Kind::Playlist},
+                                              std::pair{"歌曲:", Links::Kind::Song},
+                                              std::pair{"歌单:", Links::Kind::Playlist}}) {
+                if (query.starts_with(prefix)) {
+                    auto id = numericId(Ui::trim(query.substr(std::char_traits<char>::length(prefix))));
+                    return id > 0 ? Links::Target{kind, id} : Links::Target{};
+                }
+            }
+            return {};
+        }
 
         void go(Links::Target target) {
             switch (target.kind) {
@@ -307,6 +355,7 @@ namespace SearchOverlay {
             const MusicSearch::Results& found = MusicSearch::results();
             float cursor = top;
             cursor = section("单曲", songRows(found), x, cursor, w, listTop, listBottom, blocked, [&found](size_t i) {
+                remember(Ui::trim(UiInput::get(INPUT)));
                 Player::play(found.songs, i);
                 close();
             });
@@ -314,6 +363,7 @@ namespace SearchOverlay {
             cursor = section("专辑", albumRows(found), x, cursor, w, listTop, listBottom, blocked);
             cursor = section("歌单", playlistRows(found), x, cursor, w, listTop, listBottom, blocked,
                              [&found](size_t i) {
+                                 remember(Ui::trim(UiInput::get(INPUT)));
                                  std::int64_t id = found.playlists[i].id;
                                  close();
                                  MainWindow::showPlaylist(id);
@@ -332,6 +382,44 @@ namespace SearchOverlay {
                                    UiWidgets::TEXT_CONTROL);
             }
             return top + STATUS_H;
+        }
+
+        float searchContent(const std::string& query, float x, float y, float w, float top, float bottom,
+                            bool blocked) {
+            if (query.empty()) {
+                auto terms = history();
+                if (terms.empty()) {
+                    return y;
+                }
+                std::vector<Row> rows;
+                for (const auto& term : terms) {
+                    rows.push_back({"history#" + term, {}, 6.0f, Icon::HISTORY, term, {}, {}, {}, {}});
+                }
+                const float buttonW = Page::buttonWidth("清空", 0);
+                if (y >= top && y + CAPTION_H <= bottom &&
+                    Page::button("search#clearHistory", "清空", x + w - buttonW, y, buttonW, false, blocked, 0,
+                                 CAPTION_H)) {
+                    Config::data().erase("searchHistory");
+                    Config::save();
+                    return y;
+                }
+                return section("搜索记录", rows, x, y, w, top, bottom, blocked, [&terms](size_t i) {
+                    auto term = terms[i];
+                    remember(term);
+                    MainWindow::showSearch(term);
+                    close();
+                });
+            }
+            if (auto id = numericId(query)) {
+                std::vector<Row> rows = {{"songId", {}, 6.0f, Icon::MUSIC, "打开歌曲 " + query, {}, {}, {}, {}},
+                                         {"playlistId", {}, 6.0f, Icon::LIST_MUSIC, "打开歌单 " + query,
+                                          {}, {}, {}, {}}};
+                y = section("ID 直达", rows, x, y, w, top, bottom, blocked, [id](size_t i) {
+                    go({i == 0 ? Links::Kind::Song : Links::Kind::Playlist, id});
+                    close();
+                });
+            }
+            return results(x, y, w, top, bottom, blocked);
         }
 
         void paint() {
@@ -353,18 +441,23 @@ namespace SearchOverlay {
 
             std::string query = Ui::trim(UiInput::get(INPUT));
             if (opened) {
+                auto direct = typedId(query);
                 bool link = Links::parse(query).kind != Links::Kind::None || Links::shortened(query);
                 bool pasted = query.size() >= lastQuery.size() + PASTE_JUMP;
                 lastQuery = query;
-                MusicSearch::query(link ? std::string() : query);
+                MusicSearch::query(link || direct.id > 0 ? std::string() : query);
                 bool entered =
                         ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false);
-                if (link && (pasted || (typing && entered))) {
+                if (direct.id > 0 && typing && entered) {
+                    go(direct);
+                    close();
+                } else if (link && (pasted || (typing && entered))) {
                     openLink(query);
                     UiInput::set(INPUT, "");
                     lastQuery.clear();
                     close();
                 } else if (typing && entered && !query.empty()) {
+                    remember(query);
                     MainWindow::showSearch(query);
                     close();
                 }
@@ -374,7 +467,7 @@ namespace SearchOverlay {
             float py = MARGIN;
             float sizeX = content.w - MARGIN * 2.0f;
             float maxList = windowH - MARGIN * 2.0f - BAR_H;
-            float listTarget = query.empty() || contentH <= 0.0f ? 0.0f : std::min(maxList, contentH + 12.0f);
+            float listTarget = contentH <= 0.0f ? 0.0f : std::min(maxList, contentH + 12.0f);
             float listH = UiState::motion("search#height", listTarget, 16.0f);
             float sizeY = BAR_H + listH;
             rectX = px;
@@ -391,7 +484,7 @@ namespace SearchOverlay {
             InputWidget input(INPUT);
             input.area(px + 42.0f, sizeX - 96.0f, UiWidgets::TEXT_BODY, 16.0f)
                     .limit(INPUT_LIMIT)
-                    .hint("搜索歌曲、歌手、专辑、歌单")
+                    .hint("搜索音乐或输入 ID")
                     .bounds(px + 34.0f, py, sizeX - 78.0f, BAR_H);
             input.paint();
             float closeX = px + sizeX - 40.0f;
@@ -412,17 +505,16 @@ namespace SearchOverlay {
                 UiRender::hLine(px + 14.0f, px + sizeX - 14.0f, listTop, UiTheme::surfaceRaised());
                 UiRender::scissor(px, listTop + 1.0f, sizeX, std::max(0.0f, listH - 3.0f));
                 bool blocked = !NewUi::rawHit(px, listTop, sizeX, listH);
-                float end = results(px + 14.0f, contentTop - scrollSmooth, sizeX - 28.0f, listTop, listBottom, blocked);
+                float end = searchContent(query, px + 14.0f, contentTop - scrollSmooth, sizeX - 28.0f,
+                                          listTop, listBottom, blocked);
                 contentH = end - (contentTop - scrollSmooth);
                 UiRender::unscissor();
-            } else if (!query.empty()) {
+            } else {
                 float visible = UiRender::alphaMul;
                 UiRender::alphaMul = 0.0f;
-                float end = results(px + 14.0f, contentTop, sizeX - 28.0f, listTop, listTop, true);
+                float end = searchContent(query, px + 14.0f, contentTop, sizeX - 28.0f, listTop, listTop, true);
                 contentH = end - contentTop;
                 UiRender::alphaMul = visible;
-            } else {
-                contentH = 0.0f;
             }
             maxScroll = std::max(0.0f, contentH + 12.0f - listH);
             scroll = UiRender::clamp(scroll, 0.0f, maxScroll);

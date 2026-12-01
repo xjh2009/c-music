@@ -1,4 +1,5 @@
 #include <core/network/http.hpp>
+#include <core/network/http_trace.hpp>
 
 #include <curl/curl.h>
 #include <nlohmann/json.hpp>
@@ -344,11 +345,14 @@ Result<HttpResponse> HttpClient::raw_request(
   curl_easy_setopt(easy, CURLOPT_HEADERFUNCTION, curl_header_cb);
   curl_easy_setopt(easy, CURLOPT_HEADERDATA, &response.headers);
 
+  const auto verb = method == HttpMethod::Post  ? "POST"
+                    : method == HttpMethod::Put ? "PUT"
+                                                : "GET";
+  const http_trace::Request trace(http_trace::Request::Kind::Api, verb, url);
   const CURLcode code = curl_easy_perform(easy);
   long http_status = 0;
-  if (code == CURLE_OK) {
-    curl_easy_getinfo(easy, CURLINFO_RESPONSE_CODE, &http_status);
-  }
+  curl_easy_getinfo(easy, CURLINFO_RESPONSE_CODE, &http_status);
+  trace.finish(http_status, code);
 
   if (header_list != nullptr) {
     curl_slist_free_all(header_list);

@@ -1,5 +1,6 @@
 #include "ui/imgui/screens/shell/SdlWindow.h"
 #include "ui/imgui/panel/UiIme.h"
+#include "ui/imgui/panel/TouchInput.h"
 
 #include "app/system/Text.h"
 
@@ -87,9 +88,15 @@ bool SdlWindow::create(const std::string& title, int clientWidth, int clientHeig
     if (!SDL_WasInit(SDL_INIT_VIDEO) && !SDL_InitSubSystem(SDL_INIT_VIDEO)) {
         return false;
     }
+#if defined(__ANDROID__)
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+#else
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 2);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+#endif
 #if defined(__APPLE__)
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_FORWARD_COMPATIBLE_FLAG);
 #endif
@@ -100,6 +107,9 @@ bool SdlWindow::create(const std::string& title, int clientWidth, int clientHeig
         share->makeCurrent();
     }
     SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, share != nullptr ? 1 : 0);
+#if defined(__ANDROID__)
+    SDL_WindowFlags flags = SDL_WINDOW_OPENGL | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_FULLSCREEN;
+#else
     SDL_WindowFlags flags = SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN | SDL_WINDOW_HIGH_PIXEL_DENSITY;
     if (resizable) {
         flags |= SDL_WINDOW_RESIZABLE;
@@ -107,6 +117,7 @@ bool SdlWindow::create(const std::string& title, int clientWidth, int clientHeig
     if (!framed) {
         flags |= SDL_WINDOW_BORDERLESS | SDL_WINDOW_TRANSPARENT;
     }
+#endif
     window = SDL_CreateWindow(title.c_str(), clientWidth, clientHeight, flags);
     if (window == nullptr) {
         return false;
@@ -322,6 +333,27 @@ void SdlWindow::handle(SDL_Event& event) {
     }
     ImGuiContext* previous = ImGui::GetCurrentContext();
     ImGui::SetCurrentContext((ImGuiContext*) imguiContext);
+#if defined(__ANDROID__)
+    if (event.type == SDL_EVENT_FINGER_DOWN || event.type == SDL_EVENT_FINGER_MOTION ||
+        event.type == SDL_EVENT_FINGER_UP || event.type == SDL_EVENT_FINGER_CANCELED) {
+        using TouchInput::Phase;
+        const auto phase = event.type == SDL_EVENT_FINGER_DOWN ? Phase::Down
+                : event.type == SDL_EVENT_FINGER_MOTION ? Phase::Move
+                : event.type == SDL_EVENT_FINGER_UP ? Phase::Up : Phase::Cancel;
+        const auto timestamp = event.tfinger.timestamp != 0 ? event.tfinger.timestamp / 1000000 : SDL_GetTicks();
+        TouchInput::finger(phase, event.tfinger.touchID, event.tfinger.fingerID, event.tfinger.x * width,
+                           event.tfinger.y * height, displayScale(), timestamp);
+        ImGui::SetCurrentContext(previous);
+        return;
+    }
+    if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST || event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) {
+        TouchInput::cancel();
+    }
+    if ((event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP) && event.key.key == SDLK_AC_BACK) {
+        event.key.key = SDLK_ESCAPE;
+        event.key.scancode = SDL_SCANCODE_ESCAPE;
+    }
+#endif
     scale(event, density());
     ImGui_ImplSDL3_ProcessEvent(&event);
     ImGui::SetCurrentContext(previous);
@@ -330,6 +362,16 @@ void SdlWindow::handle(SDL_Event& event) {
 bool SdlWindow::pumpMessages() {
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
+#if defined(__ANDROID__)
+        if (event.type == SDL_EVENT_WILL_ENTER_BACKGROUND) {
+            backgrounded = true;
+            if (imguiContext != nullptr) {
+                TouchInput::cancel();
+            }
+        } else if (event.type == SDL_EVENT_DID_ENTER_FOREGROUND) {
+            backgrounded = false;
+        }
+#endif
         if (event.type == SDL_EVENT_QUIT) {
             for (SdlWindow* window : windows) {
                 if (window->quitOnDestroy) {
@@ -346,6 +388,11 @@ bool SdlWindow::pumpMessages() {
             }
         }
     }
+#if defined(__ANDROID__)
+    if (imguiContext != nullptr) {
+        TouchInput::poll(SDL_GetTicks());
+    }
+#endif
     std::vector<SdlWindow*> current = windows;
     for (SdlWindow* window : current) {
         if (window->closing && std::find(windows.begin(), windows.end(), window) != windows.end()) {
@@ -430,7 +477,11 @@ double SdlWindow::refreshMs() const {
 
 void SdlWindow::initImGui() {
     ImGui_ImplSDL3_InitForOpenGL(window, glContext);
+#if defined(__ANDROID__)
+    ImGui_ImplOpenGL3_Init("#version 300 es");
+#else
     ImGui_ImplOpenGL3_Init(nullptr);
+#endif
     ImGuiPlatformIO& platform = ImGui::GetPlatformIO();
     if (platform.Platform_SetImeDataFn != scaledIme) {
         backendIme = platform.Platform_SetImeDataFn;

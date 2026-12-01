@@ -90,8 +90,9 @@ public:
   [[nodiscard]] static std::string create_qrcode_link(std::string_view key);
   Result<QrCodeLoginStatus> check_qrcode_status(std::string_view key);
 
-  Result<UserPlaylistsResult>
-  get_user_playlists(std::int64_t uid, int limit = 30, int offset = 0);
+  Result<UserPlaylistsResult> get_user_playlists(std::int64_t uid,
+                                                 int limit = 30, int offset = 0,
+                                                 bool public_only = false);
 
   Result<PlaylistDetail> get_playlist_detail(std::int64_t id,
                                              int recent_collectors = 8);
@@ -279,7 +280,8 @@ public:
   Result<MvPlayUrl> get_mlog_play_url(std::string_view mlog_id,
                                       int resolution = 1080);
 
-  Result<UserDetailResult> get_user_detail(std::int64_t uid);
+  Result<UserDetailResult> get_user_detail(std::int64_t uid,
+                                           bool public_only = false);
   Result<NicknameCheckResult>
   check_nickname_available(std::string_view nickname);
   Result<bool> update_user_profile(const UserProfileUpdate &profile);

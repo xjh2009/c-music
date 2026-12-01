@@ -133,12 +133,14 @@ std::string MediaSession::local(const std::string& path) {
     return LOCAL_PREFIX + path;
 }
 
-MediaSession::MediaSession(std::string url, std::int64_t size, int sampleRate, bool video, double start)
+MediaSession::MediaSession(std::string url, std::int64_t size, int sampleRate, bool video, double start,
+                           std::string referer, bool preloading)
     : url(std::move(url)),
       expected(size),
       rate(sampleRate > 0 ? sampleRate : 48000),
       wantVideo(video),
-      startAt(std::max(0.0, start)) {
+      startAt(std::max(0.0, start)),
+      pausedFlag(preloading) {
     quiet();
     ring.assign((size_t) (rate * RING_SECONDS) * 2, 0.0f);
     clockBase = startAt;
@@ -146,7 +148,9 @@ MediaSession::MediaSession(std::string url, std::int64_t size, int sampleRate, b
         std::string local = this->url.substr(std::string_view(LOCAL_PREFIX).size());
         stream = std::make_unique<FileStream>(std::filesystem::path(std::u8string(local.begin(), local.end())));
     } else {
-        stream = std::make_unique<HttpStream>(this->url, expected);
+        auto remote = std::make_unique<HttpStream>(this->url, expected, std::move(referer), preloading);
+        http = remote.get();
+        stream = std::move(remote);
     }
     worker = std::thread([this] { run(); });
 }
@@ -439,7 +443,7 @@ void MediaSession::run() {
             if (stopping) {
                 break;
             }
-            if (result != AVERROR_EOF && stream->failed()) {
+            if (stream->failed()) {
                 failedFlag = true;
                 break;
             }
@@ -490,6 +494,12 @@ int MediaSession::pull(float* output, int frameCount) {
 
 void MediaSession::setPaused(bool value) {
     pausedFlag = value;
+}
+
+void MediaSession::finishPreload() {
+    if (http != nullptr) {
+        http->finishPreload();
+    }
 }
 
 bool MediaSession::paused() const {

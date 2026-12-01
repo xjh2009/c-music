@@ -159,7 +159,8 @@ namespace HomePage {
         }
 
         void features(float left, float right, float y, bool blocked) {
-            float w = (right - left - CARD_GAP) * 0.5f;
+            const bool stacked = MainWindow::mobile && !MainWindow::landscape();
+            float w = stacked ? right - left : (right - left - CARD_GAP) * 0.5f;
             bool signedIn = Account::signedIn();
             static const std::vector<MusicSearch::Song> none;
             const Home::Daily& daily = Home::daily();
@@ -173,8 +174,10 @@ namespace HomePage {
             }
             const Home::Radar& radar = Home::radar();
             std::string radarNote = !signedIn ? std::string("登录后查看") : radar.hint;
-            hit = feature("radar", left + w + CARD_GAP, y, w, "私人雷达", signedIn ? radar.songs : none, radarNote,
-                          false, radar.cover, blocked);
+            const float radarX = stacked ? left : left + w + CARD_GAP;
+            const float radarY = stacked ? y + CARD_H + CARD_GAP : y;
+            hit = feature("radar", radarX, radarY, w, "私人雷达", signedIn ? radar.songs : none, radarNote, false,
+                          radar.cover, blocked);
             if (hit != Hit::None && !signedIn) {
                 LoginDialog::open();
             } else if (hit == Hit::Open) {
@@ -273,7 +276,8 @@ namespace HomePage {
         float bottom = MainWindow::contentBottom();
         const Home::State& state = Home::state();
         float featuresOffset = GREETING_H + GREETING_GAP;
-        float sectionsOffset = featuresOffset + CARD_H;
+        const float featureHeight = MainWindow::mobile && !MainWindow::landscape() ? 2.0f * CARD_H + CARD_GAP : CARD_H;
+        float sectionsOffset = featuresOffset + featureHeight;
         float sectionsH = 0.0f;
         for (const Home::Section& section : state.sections) {
             sectionsH += sectionHeight(section, width);
@@ -288,7 +292,7 @@ namespace HomePage {
             UiRender::textLine(greeting(), left, y, GREETING_H, UiTheme::textPrimary(), UiFont::BOLD, GREETING_SIZE);
         }
         float featuresY = y + featuresOffset;
-        if (featuresY + CARD_H > top && featuresY < bottom) {
+        if (featuresY + featureHeight > top && featuresY < bottom) {
             features(left, right, featuresY, blocked);
         }
         float cursor = y + sectionsOffset;

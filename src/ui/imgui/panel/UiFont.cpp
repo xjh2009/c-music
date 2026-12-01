@@ -29,6 +29,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <dwrite.h>
+#include <wrl/client.h>
 #else
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -300,6 +302,23 @@ namespace UiFont {
 
         std::vector<std::string> systemFallbacks() {
             std::vector<std::string> out;
+#if defined(__ANDROID__)
+            constexpr const char* cjk = "/system/fonts/NotoSansCJK-Regular.ttc";
+            if (readable(cjk)) {
+                int face = faceNamed(cjk, "Noto Sans CJK SC");
+                if (face < 0) {
+                    face = 0;
+                }
+                out.push_back(std::string(cjk) + "#" + std::to_string(face));
+            }
+            for (const char* path : {"/system/fonts/DroidSansFallback.ttf", "/system/fonts/Roboto-Regular.ttf",
+                                     "/system/fonts/NotoSansTibetan-Regular.ttf", "/system/fonts/NotoSerifTibetan-Regular.ttf",
+                                     "/system/fonts/NotoColorEmoji.ttf", "/system/fonts/NotoSansSymbols2-Regular.ttf"}) {
+                if (readable(path)) {
+                    out.emplace_back(path);
+                }
+            }
+#else
             for (const char* query :
                  {"sans-serif:lang=zh-cn", "Noto Sans CJK SC", "Source Han Sans SC", "Source Han Sans CN",
                   "WenQuanYi Micro Hei", "WenQuanYi Zen Hei", "Droid Sans Fallback", "AR PL UMing CN", ":lang=zh-cn"}) {
@@ -339,6 +358,7 @@ namespace UiFont {
                     out.push_back(spec);
                 }
             }
+#endif
             return out;
         }
 
@@ -373,7 +393,7 @@ namespace UiFont {
 #if defined(_WIN32)
     std::vector<std::string> fallbackFonts = {"msyh.ttc#1",   "msyh.ttf",     "segoeui.ttf",  "YuGothM.ttc",
                                               "meiryo.ttc",   "malgun.ttf",   "LeelawUI.ttf", "Nirmala.ttf",
-                                              "seguiemj.ttf", "seguisym.ttf", "cambria.ttc#1"};
+                                              "seguiemj.ttf", "seguisym.ttf", "cambria.ttc#1", "himalaya.ttf"};
     const std::vector<std::string> strongFallbackFonts = {"malgunbd.ttf", "YuGothB.ttc",  "meiryob.ttc",
                                                           "LeelaUIb.ttf", "NirmalaB.ttf", "segoeuib.ttf"};
 #else
@@ -1299,6 +1319,80 @@ namespace UiFont {
         return font->IsGlyphInFont((ImWchar) c);
     }
 
+#if defined(_WIN32)
+    static std::string systemSpecFor(char32_t codepoint) {
+        using Microsoft::WRL::ComPtr;
+        static const auto collection = [] {
+            ComPtr<IDWriteFactory> factory;
+            ComPtr<IDWriteFontCollection> fonts;
+            if (SUCCEEDED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                                              reinterpret_cast<IUnknown**>(factory.GetAddressOf())))) {
+                factory->GetSystemFontCollection(&fonts);
+            }
+            return fonts;
+        }();
+        if (!collection) {
+            return {};
+        }
+        for (UINT32 i = 0; i < collection->GetFontFamilyCount(); ++i) {
+            ComPtr<IDWriteFontFamily> family;
+            ComPtr<IDWriteFont> font;
+            BOOL supported = FALSE;
+            if (FAILED(collection->GetFontFamily(i, &family)) ||
+                FAILED(family->GetFirstMatchingFont(DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                                                   DWRITE_FONT_STYLE_NORMAL, &font)) ||
+                FAILED(font->HasCharacter(codepoint, &supported)) || !supported) {
+                continue;
+            }
+            ComPtr<IDWriteFontFace> face;
+            UINT32 count = 0;
+            if (FAILED(font->CreateFontFace(&face)) || FAILED(face->GetFiles(&count, nullptr)) || count != 1) {
+                continue;
+            }
+            ComPtr<IDWriteFontFile> file;
+            ComPtr<IDWriteFontFileLoader> loader;
+            ComPtr<IDWriteLocalFontFileLoader> local;
+            const void* key = nullptr;
+            UINT32 size = 0, length = 0;
+            if (FAILED(face->GetFiles(&count, file.GetAddressOf())) || FAILED(file->GetLoader(&loader)) ||
+                FAILED(loader.As(&local)) || FAILED(file->GetReferenceKey(&key, &size)) ||
+                FAILED(local->GetFilePathLengthFromKey(key, size, &length))) {
+                continue;
+            }
+            std::wstring path(length + 1, L'\0');
+            if (SUCCEEDED(local->GetFilePathFromKey(key, size, path.data(), length + 1))) {
+                int bytes = WideCharToMultiByte(CP_UTF8, 0, path.data(), (int) length, nullptr, 0, nullptr, nullptr);
+                if (bytes > 0) {
+                    std::string utf8(bytes, '\0');
+                    WideCharToMultiByte(CP_UTF8, 0, path.data(), (int) length, utf8.data(), bytes, nullptr, nullptr);
+                    return utf8 + "#" + std::to_string(face->GetIndex());
+                }
+            }
+        }
+        return {};
+    }
+
+    static int addSystemFallback(char32_t codepoint, int family) {
+        if (fallbackCount >= MAX_FALLBACKS) {
+            return family;
+        }
+        auto spec = systemSpecFor(codepoint);
+        if (spec.empty()) {
+            return family;
+        }
+        ImFont* font = fromSystem(spec, fallbackLoaderFlags, false);
+        if (!canDisplay(font, codepoint)) {
+            if (font != nullptr) {
+                ImGui::GetIO().Fonts->RemoveFont(font);
+            }
+            return family;
+        }
+        const int index = FALLBACK + fallbackCount++;
+        baseFonts[index] = font;
+        return index;
+    }
+#endif
+
     int familyFor(char32_t c, int family) {
         if ((c & EMOJI_STYLE) != 0) {
             c &= ~EMOJI_STYLE;
@@ -1343,6 +1437,11 @@ namespace UiFont {
             if (result == family && plain && emojiFamily >= 0 && canDisplay(baseFonts[emojiFamily], c)) {
                 result = emojiFamily;
             }
+#if defined(_WIN32)
+            if (result == family) {
+                result = addSystemFallback(c, family);
+            }
+#endif
         }
         fallbackCache[key] = result;
         return result;
@@ -1653,6 +1752,14 @@ namespace UiFont {
         return spec.empty() ? registryFont(HKEY_CURRENT_USER, family) : spec;
 #elif defined(__APPLE__)
         return systemFont(family == "monospace" ? "Menlo" : family.c_str());
+#elif defined(__ANDROID__)
+        if (family == "monospace" && readable("/system/fonts/DroidSansMono.ttf")) {
+            return "/system/fonts/DroidSansMono.ttf";
+        }
+        if (family == "sans-serif" && readable("/system/fonts/Roboto-Regular.ttf")) {
+            return "/system/fonts/Roboto-Regular.ttf";
+        }
+        return {};
 #else
         return fontConfig().find(family.c_str());
 #endif

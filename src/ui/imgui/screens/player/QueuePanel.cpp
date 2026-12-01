@@ -169,8 +169,8 @@ namespace QueuePanel {
             }
             float eased = 1.0f - (float) std::pow(1.0f - open, 3.0);
             MainWindow::Rect panel = MainWindow::panel();
-            rectW = WIDTH;
-            rectX = panel.x + panel.w - MARGIN - WIDTH + (1.0f - eased) * 24.0f;
+            rectW = std::min(WIDTH, panel.w - MARGIN * 2.0f);
+            rectX = panel.x + panel.w - MARGIN - rectW + (1.0f - eased) * 24.0f;
             rectY = MainWindow::contentTop() + GAP;
             rectH = std::max(120.0f, PlayerBar::top() - GAP - rectY);
             float saved = UiRender::alphaMul;

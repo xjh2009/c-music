@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstring>
 #include <mutex>
 
@@ -18,6 +19,7 @@ namespace AudioOutput {
         std::mutex sourceLock;
         std::shared_ptr<MediaSession> source;
         std::atomic<float> volume{1.0f};
+        std::atomic<float> audioEnergy{0.0f};
         float gain = 0.0f;
 
         void render(ma_device* target, void* output, const void*, ma_uint32 frameCount) {
@@ -31,12 +33,17 @@ namespace AudioOutput {
             }
             float step = 1.0f / (FADE_SECONDS * (float) target->sampleRate);
             float level = volume.load();
+            float square = 0.0f;
             for (ma_uint32 i = 0; i < frameCount; i++) {
+                const float mono = (samples[i * 2] + samples[i * 2 + 1]) * 0.5f;
+                square += mono * mono;
                 gain += std::clamp(wanted - gain, -step, step);
                 float scale = gain * level;
                 samples[i * 2] *= scale;
                 samples[i * 2 + 1] *= scale;
             }
+            audioEnergy.store(frameCount == 0 || wanted <= 0.0f ? 0.0f : std::sqrt(square / frameCount),
+                              std::memory_order_relaxed);
         }
     }
 
@@ -68,6 +75,7 @@ namespace AudioOutput {
         ready = false;
         std::lock_guard<std::mutex> guard(sourceLock);
         source.reset();
+        audioEnergy.store(0.0f, std::memory_order_relaxed);
     }
 
     int sampleRate() {
@@ -101,5 +109,9 @@ namespace AudioOutput {
 
     void setVolume(float value) {
         volume = std::clamp(value, 0.0f, 1.0f);
+    }
+
+    float energy() {
+        return audioEnergy.load(std::memory_order_relaxed);
     }
 }

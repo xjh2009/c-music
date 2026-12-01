@@ -11,6 +11,7 @@
 #include <vector>
 
 class ByteSource;
+class HttpStream;
 
 class MediaSession {
 public:
@@ -21,7 +22,8 @@ public:
         std::vector<std::uint8_t> rgba;
     };
 
-    MediaSession(std::string url, std::int64_t size, int sampleRate, bool video, double start);
+    MediaSession(std::string url, std::int64_t size, int sampleRate, bool video, double start,
+                 std::string referer = {}, bool preloading = false);
     ~MediaSession();
     MediaSession(const MediaSession&) = delete;
     MediaSession& operator=(const MediaSession&) = delete;
@@ -32,6 +34,7 @@ public:
 
     int pull(float* output, int frames);
     void setPaused(bool paused);
+    void finishPreload();
     bool paused() const;
     void seek(double seconds);
     double position() const;
@@ -67,6 +70,7 @@ private:
     double startAt = 0.0;
 
     std::unique_ptr<ByteSource> stream;
+    HttpStream* http = nullptr;
     std::unique_ptr<Decoder> decoder;
 
     mutable std::mutex ringLock;
