@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-set(BMS_VERSION 0.1.1)
+set(BMS_VERSION 0.1.2)
 if ("$ENV{GITHUB_REF_TYPE}" STREQUAL "tag" AND "$ENV{GITHUB_REF_NAME}" MATCHES "^v?([0-9]+\\.[0-9]+\\.[0-9]+)$")
     set(BMS_VERSION "${CMAKE_MATCH_1}")
 endif ()

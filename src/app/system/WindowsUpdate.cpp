@@ -86,13 +86,17 @@ namespace WindowsUpdate {
             return version;
         }
 
-        Response fetch(const std::string& url, std::size_t limit, long timeout, std::stop_token stop) {
+        std::string updateProxy() {
+            return ProxyHttp::enabled() ? Platform::systemProxy() : std::string();
+        }
+
+        Response fetch(const std::string& url, std::size_t limit, long timeout, std::stop_token stop,
+                       const std::string& proxy) {
             Download download{{}, limit, stop};
             CURL* curl = curl_easy_init();
             if (!curl) {
                 return {};
             }
-            const std::string proxy = ProxyHttp::enabled() ? Platform::systemProxy() : std::string();
             curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
             curl_easy_setopt(curl, CURLOPT_USERAGENT, "b-music/" B_MUSIC_VERSION);
             curl_easy_setopt(curl, CURLOPT_PROXY, proxy.c_str());
@@ -133,6 +137,19 @@ namespace WindowsUpdate {
             curl_easy_cleanup(curl);
             download.response.ok = result == CURLE_OK && download.response.status == 200;
             return std::move(download.response);
+        }
+
+        Response fetchLatest(std::stop_token stop) {
+            constexpr std::size_t MAX_METADATA = 1024 * 1024;
+            const std::string proxy = updateProxy();
+            auto result = fetch(LATEST_URL, MAX_METADATA, 20, stop, proxy);
+            if (!proxy.empty() && !stop.stop_requested() && (result.status == 403 || result.status == 429)) {
+                auto direct = fetch(LATEST_URL, MAX_METADATA, 12, stop, {});
+                if (direct.ok || direct.status == 404) {
+                    return direct;
+                }
+            }
+            return result;
         }
 
         std::optional<Release> releaseAsset(const nlohmann::json& release, std::string tag) {
@@ -323,7 +340,7 @@ namespace WindowsUpdate {
         }
         current = State::Checking;
         tasks.run([manual](std::stop_token stop) -> AsyncTasks::Continuation {
-            auto response = fetch(LATEST_URL, 1024 * 1024, 20, stop);
+            auto response = fetchLatest(stop);
             if (response.status == 404) {
                 return [manual] {
                     current = State::Latest;
@@ -331,6 +348,9 @@ namespace WindowsUpdate {
                 };
             }
             if (!response.ok) {
+                if (response.status == 403 || response.status == 429) {
+                    return failed("GitHub 限制了更新检查频率，请稍后重试", manual);
+                }
                 return failed("检查更新失败，请稍后重试", manual);
             }
             const auto release = nlohmann::json::parse(response.bytes, nullptr, false);
@@ -364,7 +384,7 @@ namespace WindowsUpdate {
         }
         current = State::Downloading;
         tasks.run([release = available](std::stop_token stop) -> AsyncTasks::Continuation {
-            auto response = fetch(DOWNLOAD_URL + release.tag + "/" + ASSET, release.size, 120, stop);
+            auto response = fetch(DOWNLOAD_URL + release.tag + "/" + ASSET, release.size, 120, stop, updateProxy());
             if (!response.ok) {
                 return failed("更新下载失败，请重试", true);
             }
