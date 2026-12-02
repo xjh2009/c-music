@@ -8,6 +8,7 @@
 #include "app/system/Paths.h"
 #include "app/system/Platform.h"
 #include "app/system/ProxyHttp.h"
+#include "app/system/WindowsUpdate.h"
 #include "ui/imgui/panel/Icon.h"
 #include "ui/imgui/panel/NewUi.h"
 #include "ui/imgui/panel/UiCommon.h"
@@ -430,6 +431,27 @@ namespace SettingsScreen {
             if (action("settings#dataFolder", "打开", Icon::FOLDER_OPEN, y, blocked)) {
                 Platform::open(Paths::dataDirectory());
             }
+#if defined(_WIN32)
+            y += Page::ROW_H;
+            Page::label("软件更新", y);
+            using WindowsUpdate::State;
+            switch (WindowsUpdate::state()) {
+                case State::Checking: value("正在检查…", y); break;
+                case State::Downloading: value("正在下载并校验…", y); break;
+                case State::Restarting: value("正在重启…", y); break;
+                case State::Available:
+                    if (action("settings#installUpdate", "安装 " + WindowsUpdate::latestVersion() + " 并重启",
+                               Icon::DOWNLOAD, y, blocked)) {
+                        WindowsUpdate::install();
+                    }
+                    break;
+                default:
+                    if (action("settings#checkUpdate", "检查更新", Icon::REFRESH, y, blocked)) {
+                        WindowsUpdate::check(true);
+                    }
+                    break;
+            }
+#endif
         }
 
         void drawSection(int section, bool covered) {
@@ -441,7 +463,13 @@ namespace SettingsScreen {
                 case SECTION_DOWNLOADS: cardPage("settings#downloads", 4, covered, downloadRows); break;
                 case SECTION_NETWORK: cardPage("settings#network", 1, covered, networkRows); break;
                 case SECTION_LOOK: cardPage("settings#look", MainWindow::mobile ? 6 : 5, covered, lookRows); break;
-                case SECTION_ABOUT: cardPage("settings#about", 3, covered, aboutRows); break;
+                case SECTION_ABOUT:
+#if defined(_WIN32)
+                    cardPage("settings#about", 4, covered, aboutRows);
+#else
+                    cardPage("settings#about", 3, covered, aboutRows);
+#endif
+                    break;
                 default: cardPage("settings#playback", 4 + PlayerShortcuts::Count, covered, playbackRows); break;
             }
         }

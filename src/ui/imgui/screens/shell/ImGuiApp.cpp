@@ -1,4 +1,5 @@
 #include "ui/imgui/screens/shell/ImGuiApp.h"
+#include "app/system/WindowsUpdate.h"
 #include "ui/imgui/screens/lyrics/DesktopLyrics.h"
 #include "ui/imgui/screens/lyrics/LyricsPage.h"
 #include "ui/imgui/screens/player/PlayerShortcuts.h"
@@ -284,10 +285,15 @@ namespace ImGuiApp {
             sleepUntil(lastFrame, frameMs);
             lastFrame = std::chrono::steady_clock::now();
         };
+        bool restartRequested = false;
         auto pollPlayback = [&]() {
             Services::poll();
             WindowsMediaControls::poll();
             taskbar.poll();
+            if (!restartRequested && WindowsUpdate::state() == WindowsUpdate::State::Restarting) {
+                restartRequested = true;
+                window.close();
+            }
         };
 
         auto frame = [&]() {

@@ -9,6 +9,8 @@
 #endif
 
 #if defined(_WIN32)
+#include "app/system/WindowsUpdate.h"
+
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
@@ -72,7 +74,11 @@ namespace {
 }
 
 int main(int argc, char** argv) {
-#if !defined(_WIN32)
+#if defined(_WIN32)
+    if (const auto exitCode = WindowsUpdate::handleStartup()) {
+        return *exitCode;
+    }
+#else
     std::signal(SIGPIPE, SIG_IGN);
 #endif
     for (int i = 1; i < argc; ++i) {

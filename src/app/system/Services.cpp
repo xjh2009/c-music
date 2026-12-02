@@ -9,6 +9,7 @@
 #include "app/player/MvPlayer.h"
 #include "app/player/Player.h"
 #include "app/system/ProxyHttp.h"
+#include "app/system/WindowsUpdate.h"
 
 namespace Services {
 
@@ -18,6 +19,9 @@ namespace Services {
         Account::start();
         Player::start();
         Downloads::start();
+#if defined(_WIN32)
+        WindowsUpdate::check(false);
+#endif
     }
 
     void poll() {
@@ -29,9 +33,15 @@ namespace Services {
         MvPlayer::poll();
         Downloads::poll();
         LocalMusic::poll();
+#if defined(_WIN32)
+        WindowsUpdate::poll();
+#endif
     }
 
     void stop() {
+#if defined(_WIN32)
+        WindowsUpdate::stop();
+#endif
         LocalMusic::stop();
         Downloads::stop();
         MvPlayer::close();

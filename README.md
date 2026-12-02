@@ -44,6 +44,8 @@ cmake --build build --config Release
 
 推送 Git tag 会自动构建 Windows x64、Linux x64／ARM64、macOS Intel／Apple Silicon 和 Android ARM64。所有构建成功后，GitHub Actions 会把每个平台的单文件上传到该 tag 对应的 [Release](https://github.com/xjh2009/c-music/releases)。分支上的手动运行可检查构建并下载产物。
 
+Windows 版启动时会检查正式发布，在「设置 → 关于」也可以手动检查。点「安装并重启」后，播放器会下载并校验 Windows 单文件，再替换当前运行的 EXE。支持自更新的正式发布使用 `v主版本.次版本.修订版本` 标签。
+
 ```bash
 git tag v0.1.0
 git push publish v0.1.0
