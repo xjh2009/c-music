@@ -1,4 +1,5 @@
 #include "ui/imgui/screens/search/SearchOverlay.h"
+#include "ui/imgui/screens/search/RecognitionDialog.h"
 #include "app/system/Notices.h"
 #include "app/system/Config.h"
 #include "app/music/MusicApi.h"
@@ -130,6 +131,11 @@ namespace SearchOverlay {
         constexpr float TEXT_X = THUMB_X + THUMB + 12.0f;
         constexpr float STATUS_H = 28.0f;
         constexpr int INPUT_LIMIT = 60;
+#if defined(_WIN32) || defined(__ANDROID__)
+        constexpr float RECOGNITION_SPACE = 36.0f;
+#else
+        constexpr float RECOGNITION_SPACE = 0.0f;
+#endif
 
         bool opened = false;
         bool typing = false;
@@ -482,13 +488,15 @@ namespace SearchOverlay {
             UiWidgets::overlayPanel(px, py, sizeX, sizeY, PANEL_RADIUS, UiTheme::surface(), 0xF);
             UiWidgets::icon(Ui::glyph(Icon::SEARCH), px + 22.0f, py + BAR_H * 0.5f, UiTheme::textMuted(), 13.0f);
             InputWidget input(INPUT);
-            input.area(px + 42.0f, sizeX - 96.0f, UiWidgets::TEXT_BODY, 16.0f)
+            input.area(px + 42.0f, sizeX - 96.0f - RECOGNITION_SPACE, UiWidgets::TEXT_BODY, 16.0f)
                     .limit(INPUT_LIMIT)
                     .hint("搜索音乐或输入 ID")
-                    .bounds(px + 34.0f, py, sizeX - 78.0f, BAR_H);
+                    .bounds(px + 34.0f, py, sizeX - 78.0f - RECOGNITION_SPACE, BAR_H);
             input.paint();
             float closeX = px + sizeX - 40.0f;
             float closeY = py + (BAR_H - 26.0f) * 0.5f;
+            const bool recognize = RECOGNITION_SPACE > 0.0f &&
+                    Page::iconButton("search#recognize", Icon::VOLUME, "系统声音识曲", closeX - 33.0f, closeY, !opened);
             bool closeHover = NewUi::hit(closeX, closeY, 26.0f, 26.0f);
             float closeLit = UiState::motion("search#close", closeHover ? 1.0f : 0.0f, 18.0f);
             if (closeLit > 0.001f) {
@@ -534,7 +542,10 @@ namespace SearchOverlay {
             UiRender::pivotX = savedPivotX;
             UiRender::pivotY = savedPivotY;
 
-            if (opened && (closing || ImGui::IsKeyPressed(ImGuiKey_Escape, false))) {
+            if (opened && recognize) {
+                close();
+                RecognitionDialog::open();
+            } else if (opened && (closing || ImGui::IsKeyPressed(ImGuiKey_Escape, false))) {
                 close();
             }
         }

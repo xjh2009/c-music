@@ -1,7 +1,10 @@
 package io.bmusic.android;
 
+import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
+import android.media.projection.MediaProjectionConfig;
+import android.media.projection.MediaProjectionManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.View;
@@ -13,6 +16,9 @@ import android.view.WindowManager;
 import org.libsdl.app.SDLActivity;
 
 public final class BMusicActivity extends SDLActivity {
+    private static final int PLAYBACK_CAPTURE = 4819;
+    private int pendingCapture;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -52,6 +58,48 @@ public final class BMusicActivity extends SDLActivity {
         runOnUiThread(() -> setRequestedOrientation(landscape
                 ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                 : ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT));
+    }
+
+    public void startPlaybackCapture(int request) {
+        runOnUiThread(() -> {
+            if (pendingCapture != 0 || Build.VERSION.SDK_INT < 29 || isFinishing()) {
+                PlaybackCaptureService.nativeFinished(request, 2, null, 0);
+                return;
+            }
+            MediaProjectionManager manager = getSystemService(MediaProjectionManager.class);
+            try {
+                pendingCapture = request;
+                PlaybackCaptureService.prepare(request);
+                Intent consent = Build.VERSION.SDK_INT >= 34
+                        ? manager.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+                        : manager.createScreenCaptureIntent();
+                startActivityForResult(consent, PLAYBACK_CAPTURE);
+            } catch (RuntimeException error) {
+                pendingCapture = 0;
+                PlaybackCaptureService.cancel(request);
+                PlaybackCaptureService.nativeFinished(request, 2, null, 0);
+            }
+        });
+    }
+
+    public void cancelPlaybackCapture(int request) {
+        runOnUiThread(() -> PlaybackCaptureService.cancel(request));
+    }
+
+    @Override
+    protected void onActivityResult(int code, int result, Intent data) {
+        super.onActivityResult(code, result, data);
+        if (code != PLAYBACK_CAPTURE || pendingCapture == 0) {
+            return;
+        }
+        int request = pendingCapture;
+        pendingCapture = 0;
+        if (result == RESULT_OK && data != null) {
+            PlaybackCaptureService.start(this, request, data);
+        } else {
+            PlaybackCaptureService.cancel(request);
+            PlaybackCaptureService.nativeFinished(request, 1, null, 0);
+        }
     }
 
     public void updateMediaSession(int state, long position, long duration, boolean canSkip,

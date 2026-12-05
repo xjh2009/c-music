@@ -1312,21 +1312,20 @@ Result<std::vector<MusicDetail>>
 CloudMusicClient::audio_fingerprint_match(std::string_view session_id,
                                           int duration_sec,
                                           std::string_view encoded_fp) {
-  nlohmann::json data;
-  data["sessionId"] = session_id.empty()
-                          ? crypto::random_string(16, "0123456789abcdef")
-                          : std::string(session_id);
-  data["algorithmCode"] = "shazam_v2";
-  data["duration"] = duration_sec;
-  data["rawdata"] = std::string(encoded_fp);
-  data["times"] = 1;
-  data["decrypt"] = "1";
-
-  const auto opts = make_endpoint_options("/api/music/matcher", data.dump(),
-                                          EncryptionMode::Weapi, false);
-  BMN_TRY_ASSIGN(const auto resp, http_.api_request(opts));
+  std::string url =
+      "https://interface.music.163.com/api/music/audio/match?sessionId=";
+  url += session_id.empty() ? crypto::random_string(16, "0123456789abcdef")
+                            : crypto::url_encode(session_id);
+  url += "&algorithmCode=shazam_v2&duration=" + std::to_string(duration_sec) +
+         "&rawdata=" + crypto::url_encode(encoded_fp) + "&times=1&decrypt=1";
+  BMN_TRY_ASSIGN(const auto resp, http_.raw_request(HttpMethod::Get, url));
   BMN_TRY_ASSIGN(const auto doc,
                  parse_response_json(resp, "audio_fingerprint_match"));
+  const int code = j_int(doc, "code", -1);
+  if (code != 200) {
+    return make_error(Errc::ApiError, "Audio fingerprint match failed",
+                      "audio_fingerprint_match", code);
+  }
 
   std::vector<MusicDetail> matches;
   if (doc.contains("data") && doc["data"].is_object() &&
@@ -1334,7 +1333,10 @@ CloudMusicClient::audio_fingerprint_match(std::string_view session_id,
     for (const auto &item : doc["data"]["result"]) {
       if (item.is_object() && item.contains("song") &&
           item["song"].is_object()) {
-        matches.push_back(parse_music_detail(item["song"]));
+        auto match = parse_music_detail(item["song"]);
+        if (match.song_id > 0) {
+          matches.push_back(std::move(match));
+        }
       }
     }
   }
