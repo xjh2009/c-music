@@ -708,9 +708,14 @@ namespace UiFont {
             }
         }
 #else
+#if defined(__APPLE__)
+        std::string serifSpec = systemFont("Georgia");
+        std::string serifCjk = systemFont("Songti SC");
+#else
         std::string serifSpec = fontConfig().find("serif");
-        serif = serifSpec.empty() ? nullptr : fromSystem(serifSpec, loaderFlags, false);
         std::string serifCjk = fontConfig().find("serif:lang=zh-cn");
+#endif
+        serif = serifSpec.empty() ? nullptr : fromSystem(serifSpec, loaderFlags, false);
         if (!serifCjk.empty() && serifCjk != serifSpec && covers(serifCjk, 0x4E2D)) {
             ImFont* font = fromSystem(serifCjk, fallbackLoaderFlags, false);
             if (font != nullptr) {
