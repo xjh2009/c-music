@@ -54,7 +54,7 @@ cmake --build build --config Release
 
 ## GitHub 发布
 
-推送 Git tag 会自动构建 Windows x64、Linux x64／ARM64、macOS Intel／Apple Silicon 和 Android ARM64。所有构建成功后，GitHub Actions 会把每个平台的单文件上传到该 tag 对应的 [Release](https://github.com/xjh2009/c-music/releases)。分支上的手动运行可检查构建并下载产物。
+推送 Git tag 会自动构建 Windows x64、Linux x64／ARM64、macOS Intel／Apple Silicon 和 Android ARM64。所有构建成功后，GitHub Actions 会把各平台产物上传到该 tag 对应的 [Release](https://github.com/xjh2009/c-music/releases)。分支上的手动运行可检查构建并下载产物。
 
 Windows 版启动时会检查正式发布，在「设置 → 关于」也可以手动检查。点「安装并重启」后，播放器会下载并校验 Windows 单文件，再替换当前运行的 EXE。支持自更新的正式发布使用 `v主版本.次版本.修订版本` 标签。
 
@@ -63,7 +63,9 @@ git tag v0.1.0
 git push publish v0.1.0
 ```
 
-将示例里的版本号换成实际版本，并把 `publish` 换成指向发布仓库的远程名称。Linux 和 macOS 的可执行文件下载后可用 `chmod +x 文件名` 添加执行权限。Linux 构建面向 Ubuntu 22.04 或兼容的桌面发行版，macOS 文件使用临时签名。
+将示例里的版本号换成实际版本，并把 `publish` 换成指向发布仓库的远程名称。Linux 构建面向 Ubuntu 22.04 或兼容的桌面发行版。下载 Linux 或 macOS 的单文件可执行程序后，可用 `chmod +x 文件名` 添加执行权限。
+
+macOS 用户可以下载与芯片匹配的 `.dmg`，打开后将 `B Music.app` 拖入「应用程序」，然后在 Finder 里双击启动。应用包使用临时签名，首次启动如被系统拦截，可在「系统设置 → 隐私与安全性」选择「仍要打开」。
 
 如需让 Android APK 支持跨版本直接覆盖安装，在仓库的 Actions secrets 配置 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD` 和 `ANDROID_KEY_ALIAS`。使用相同的签名密钥和一致的密钥库、密钥密码。默认生成使用本次构建签名的预览 APK。
 

@@ -99,6 +99,8 @@ jobs:
           if tail -n +2 runtime-libraries.txt | awk '$1 !~ /^\/(usr\/lib|System\/Library)\// { bad = 1 } END { exit !bad }'; then
             exit 1
           fi
+          version=$(sed -n 's/^CMAKE_PROJECT_VERSION:STATIC=//p' build/CMakeCache.txt)
+          bash macos/package.sh "dist/b-music-$TARGET" "$version" "dist/b-music-$TARGET.dmg"
 
       - uses: actions/upload-artifact@v7
         with:
