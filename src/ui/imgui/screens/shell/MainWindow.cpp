@@ -398,6 +398,10 @@ namespace MainWindow {
             if (Dialog::active() || NewUi::popupOpen) {
                 return;
             }
+            bool listPage = pages.page == PAGE_LIKED || (pages.page >= PLAYLIST_PAGES && pages.page < DETAIL_PAGES);
+            if (listPage && !SearchOverlay::isOpen() && PlaylistPage::find()) {
+                return;
+            }
             SearchOverlay::toggle();
         }
 
@@ -1008,6 +1012,10 @@ namespace MainWindow {
                 },
                 [](const std::string& id, Notices::Kind kind, const std::string& text, long long durationMs) {
                     Notifications::finish(id, noticeStyle(kind), text, durationMs);
+                },
+                [](Notices::Kind kind, const std::string& text, const std::string& label, const std::string& after,
+                   std::function<void()> run, long long durationMs) {
+                    Notifications::offer(noticeStyle(kind), text, label, after, std::move(run), durationMs);
                 },
         });
     }

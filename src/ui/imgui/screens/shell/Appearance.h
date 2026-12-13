@@ -34,6 +34,9 @@ namespace Appearance {
     bool systemFrame();
     void setSystemFrame(bool on);
     bool systemFrameRunning();
+    bool traySupported();
+    bool closeToTray();
+    void setCloseToTray(bool on);
 
     std::string windowTitle();
 }

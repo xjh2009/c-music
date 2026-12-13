@@ -20,12 +20,27 @@ namespace Library {
         constexpr int PAGE_SIZE = 100;
         constexpr int MAX_PLAYLISTS = 2000;
         constexpr int LIKED_TYPE = 5;
+        constexpr size_t NAME_LIMIT = 18;
+        constexpr long long UNDO_MS = 6000;
 
         std::vector<Playlist> createdList;
         std::vector<Playlist> subscribedList;
         std::int64_t likedId = 0;
         std::unordered_set<std::int64_t> likedSongs;
         int generation = 0;
+
+        std::string brief(const std::string& name) {
+            size_t count = 0;
+            size_t at = 0;
+            while (at < name.size() && count < NAME_LIMIT) {
+                at++;
+                while (at < name.size() && ((unsigned char) name[at] & 0xC0) == 0x80) {
+                    at++;
+                }
+                count++;
+            }
+            return at < name.size() ? name.substr(0, at) + "\xE2\x80\xA6" : name;
+        }
     }
 
     const std::vector<Playlist>& created() {
@@ -128,11 +143,22 @@ namespace Library {
         return likedSongs.count(song) != 0;
     }
 
-    void like(std::int64_t song, bool on) {
+    void like(std::int64_t song, bool on, const std::string& name) {
         if (on) {
             likedSongs.insert(song);
-        } else {
-            likedSongs.erase(song);
+        } else if (likedSongs.erase(song) > 0) {
+            std::string title = brief(name);
+            unsigned session = MusicApi::sessionVersion();
+            Notices::offer(
+                    Notices::Kind::Info,
+                    title.empty() ? std::string("已取消喜欢") : "已取消喜欢《" + title + "》", "撤销", {},
+                    [song, session] {
+                        if (session == MusicApi::sessionVersion() && Account::signedIn()) {
+                            like(song, true);
+                            Notices::add(Notices::Kind::Done, "已恢复喜欢", 2000);
+                        }
+                    },
+                    UNDO_MS);
         }
         int serial = generation;
         MusicApi::request<bool>([song, on](MusicApi::Client& client) { return client.like_song(song, on); },

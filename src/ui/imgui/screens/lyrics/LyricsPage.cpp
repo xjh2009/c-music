@@ -73,6 +73,10 @@ namespace LyricsPage {
         constexpr float TRACK = 5.0f;
         constexpr float TRACK_HOVER = 8.0f;
         constexpr float TRACK_HIT = MainWindow::mobile ? 34.0f : 18.0f;
+        constexpr float DOCK_SEEK = 104.0f;
+        constexpr float DOCK_ROW = 42.0f;
+        constexpr float DOCK_TITLE = 16.0f;
+        constexpr float DOCK_ARTIST = 13.0f;
 
         struct Spring {
             float value = 0.0f;
@@ -102,6 +106,7 @@ namespace LyricsPage {
         float sheetPhase = 1.0f;
         Spring coverScale{1.0f, 0.0f};
         float split = 1.0f;
+        float stage = 0.0f;
         float clock = 0.0f;
         float backgroundClock = 0.0f;
         std::string currentArt;
@@ -377,7 +382,7 @@ namespace LyricsPage {
                 if (!Account::signedIn()) {
                     LoginDialog::open();
                 } else {
-                    Library::like(song.id, !liked);
+                    Library::like(song.id, !liked, song.name);
                 }
             }
         }
@@ -420,6 +425,8 @@ namespace LyricsPage {
             }
             items.push_back(std::make_shared<SeparatorMenuItem>());
             items.push_back(ActionMenuItem::make("全屏背景", Icon::PALETTE)->nest(backgrounds));
+            items.push_back(ActionMenuItem::make("动态歌词", 0, [] { LyricsView::setMotion(!LyricsView::motion()); })
+                                    ->checkedIf(LyricsView::motion));
             for (const auto& effect : effects) {
                 items.push_back(ActionMenuItem::make(effect.label, 0, [effect] {
                                     setEffect(effect, !(options().*effect.value));
@@ -555,6 +562,28 @@ namespace LyricsPage {
             }
         }
 
+        void dock(const MusicSearch::Song& song, float w, float h, bool blocked) {
+            float seekY = h - DOCK_SEEK;
+            seekBar(MARGIN, seekY, w - MARGIN * 2.0f, blocked);
+            float cy = h - DOCK_ROW;
+            float room = std::max(120.0f, w * 0.5f - MARGIN - 150.0f);
+            std::string title = UiFont::fitEnd(song.name, UiFont::STRONG, DOCK_TITLE, room - 40.0f);
+            float titleW = UiFont::width(title, UiFont::STRONG, DOCK_TITLE);
+            UiRender::textLine(title, MARGIN, cy - 21.0f, 22.0f, white(0.96f), UiFont::STRONG, DOCK_TITLE);
+            heart(song, MARGIN + titleW + 22.0f, cy - 10.0f, blocked);
+            if (MusicRows::linked(song.artistIds)) {
+                if (MusicRows::artistLinks("lyrics#dockArtists", song.artistNames, song.artistIds, MARGIN, cy + 1.0f,
+                                           20.0f, room, DOCK_ARTIST, white(0.6f), white(0.95f), blocked)) {
+                    close();
+                }
+            } else {
+                std::string artist = UiFont::fitEnd(song.artists, UiFont::MEDIUM, DOCK_ARTIST, room);
+                UiRender::textLine(artist, MARGIN, cy + 1.0f, 20.0f, white(0.6f), UiFont::MEDIUM, DOCK_ARTIST);
+            }
+            PlayerBar::controls("lyrics", w * 0.5f, cy, blocked, white(0.72f), white(1.0f));
+            LyricsView::railRow(w - MARGIN + 6.0f, cy, blocked);
+        }
+
         float detailsHeight(float size) {
             return size + COVER_GAP + TITLE_H + ARTIST_H + SEEK_GAP + TRACK + TIME_H + CONTROLS_GAP + CONTROLS_H;
         }
@@ -588,7 +617,12 @@ namespace LyricsPage {
             const float lyricTop = titleY + TITLE_H + ARTIST_H + 8.0f;
             const float lyricHeight = footer - lyricTop - 8.0f;
             if (hasLyrics && lyricHeight >= 34.0f) {
-                LyricsView::draw(16.0f, lyricTop, w - 32.0f, lyricHeight, 1.0f, blocked, options);
+                const bool showRail = LyricsView::staged() && lyricHeight >= 96.0f;
+                const float railHeight = showRail ? 36.0f : 0.0f;
+                LyricsView::draw(16.0f, lyricTop, w - 32.0f, lyricHeight - railHeight, 1.0f, blocked, options);
+                if (showRail) {
+                    LyricsView::railRow(w - 16.0f, footer - 8.0f - railHeight * 0.5f, blocked);
+                }
             } else if (Lyrics::state() == Lyrics::State::Failed && lyricHeight >= 34.0f) {
                 if (Page::button("lyrics#retryMobile", "重试歌词", x, lyricTop, 108.0f, false, blocked, 0, 34.0f)) {
                     Lyrics::retry();
@@ -718,12 +752,24 @@ namespace LyricsPage {
                           480.0f);
         float groupH = detailsHeight(size);
         float top = std::max(MainWindow::TITLE_HEIGHT + 4.0f, (h - groupH) * 0.5f);
-        details(*song, cx, top, size, blocked, dt, options.coverSpring);
+        stage = approach(stage, LyricsView::staged() ? 1.0f : 0.0f, 9.0f, dt);
+        float eased = smoothstep(stage);
+        float pageAlpha = UiRender::alphaMul;
+        if (eased < 0.999f) {
+            UiRender::alphaMul = pageAlpha * (1.0f - eased);
+            details(*song, cx, top, size, blocked || eased > 0.5f, dt, options.coverSpring);
+            UiRender::alphaMul = pageAlpha;
+        }
+        if (eased > 0.001f) {
+            UiRender::alphaMul = pageAlpha * eased;
+            dock(*song, w, h, blocked || eased < 0.5f);
+            UiRender::alphaMul = pageAlpha;
+        }
 
-        float viewX = leftW + 28.0f;
         float viewY = MainWindow::TITLE_HEIGHT + 6.0f;
+        float viewX = (leftW + 28.0f) + (MARGIN - (leftW + 28.0f)) * eased;
         float viewW = w - viewX - MARGIN;
-        float viewH = h - viewY - 26.0f;
+        float viewH = h - viewY - 26.0f - (DOCK_SEEK - 10.0f) * eased;
         if (split > 0.01f) {
             LyricsView::draw(viewX, viewY, viewW, viewH, split, blocked, options);
         }

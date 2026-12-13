@@ -40,6 +40,8 @@ namespace Player {
     const MusicSearch::Song* current();
     const std::vector<MusicSearch::Song>& queue();
     size_t index();
+    size_t place();
+    size_t slot(size_t place);
     double position();
     double duration();
     float buffered();
@@ -49,6 +51,13 @@ namespace Player {
     void adjustVolume(float amount);
     bool muted();
     void setMuted(bool value);
+    bool fade();
+    void setFade(bool value);
+    bool volumeBalance();
+    void setVolumeBalance(bool value);
+    std::vector<std::string> outputDevices();
+    const std::string& outputDevice();
+    void setOutputDevice(const std::string& name);
     void remember();
 
     Mode mode();

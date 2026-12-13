@@ -68,7 +68,7 @@ namespace PlayerBar {
 
         uint32_t tinted(const MusicSearch::Song& song, uint32_t base, float amount, int alpha) {
             uint32_t cover = MusicRows::coverTint(song.cover, COVER);
-            uint32_t target = cover != 0 ? UiRender::mix(base, cover, amount) : base;
+            uint32_t target = cover != 0 && coverTint() ? UiRender::mix(base, cover, amount) : base;
             float red = UiState::motion("player#tint#r", (float) ((target >> 16) & 0xFF), 6.0f);
             float green = UiState::motion("player#tint#g", (float) ((target >> 8) & 0xFF), 6.0f);
             float blue = UiState::motion("player#tint#b", (float) (target & 0xFF), 6.0f);
@@ -235,13 +235,14 @@ namespace PlayerBar {
 
         float volumeButton(float end, float cy, bool blocked) {
             float volumeX = end - HIT * 0.5f;
+            VolumePopup::setAnchor(volumeX, cy - HIT * 0.5f - 4.0f);
             bool silent = Player::muted() || Player::volume() <= 0.0f;
             int shape = (int) volumeShape(silent);
             bool volumeOpen = VolumePopup::isOpen();
             if (MusicRows::shapeButton("player#volume", shape, "音量", volumeX, cy, ICON_SIZE,
                                        volumeOpen ? UiTheme::textPrimary() : UiTheme::textMuted(),
                                        UiTheme::textPrimary(), blocked)) {
-                VolumePopup::toggle(volumeX, cy - HIT * 0.5f - 4.0f);
+                VolumePopup::toggle();
             }
             if (!blocked && NewUi::hit(volumeX - HIT * 0.5f, cy - HIT * 0.5f, HIT, HIT) && NewUi::wheel() != 0.0f) {
                 Player::adjustVolume(NewUi::wheel() * 0.05f);
@@ -298,12 +299,13 @@ namespace PlayerBar {
                 if (!Account::signedIn()) {
                     LoginDialog::open();
                 } else {
-                    Library::like(song.id, !liked);
+                    Library::like(song.id, !liked, song.name);
                 }
             }
         }
 
         int dockState = -1;
+        int tintState = -1;
 
         void line(float x, float y, float w, bool blocked) {
             const std::string id = "player#line";
@@ -494,6 +496,19 @@ namespace PlayerBar {
     void setDocked(bool value) {
         dockState = value ? 1 : 0;
         Config::data()["playerBarMode"] = value ? "docked" : "floating";
+        Config::save();
+    }
+
+    bool coverTint() {
+        if (tintState < 0) {
+            tintState = Config::data().value("playerBarTint", true) ? 1 : 0;
+        }
+        return tintState == 1;
+    }
+
+    void setCoverTint(bool value) {
+        tintState = value ? 1 : 0;
+        Config::data()["playerBarTint"] = value;
         Config::save();
     }
 

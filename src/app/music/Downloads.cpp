@@ -35,6 +35,7 @@ namespace Downloads {
         constexpr int PARALLEL = 3;
         constexpr double SAMPLE_SECONDS = 1.0;
         constexpr size_t NAME_LIMIT = 120;
+        constexpr int ADOPT_DEPTH = 2;
         const char* const LEVELS[] = {"standard", "higher",   "exhigh", "lossless",
                                       "hires",    "jyeffect", "sky",    "jymaster"};
 
@@ -210,11 +211,16 @@ namespace Downloads {
                 }
             }
             bool added = false;
-            std::filesystem::directory_iterator it(dir, std::filesystem::directory_options::skip_permission_denied,
-                                                   error);
-            for (; !error && it != std::filesystem::directory_iterator(); it.increment(error)) {
+            std::filesystem::recursive_directory_iterator it(
+                    dir, std::filesystem::directory_options::skip_permission_denied, error);
+            std::filesystem::recursive_directory_iterator end;
+            for (; !error && it != end; it.increment(error)) {
                 const std::filesystem::directory_entry& entry = *it;
                 std::error_code status;
+                if (it.depth() >= ADOPT_DEPTH && entry.is_directory(status)) {
+                    it.disable_recursion_pending();
+                    continue;
+                }
                 std::string extension = entry.path().extension().string();
                 std::transform(extension.begin(), extension.end(), extension.begin(),
                                [](unsigned char c) { return (char) std::tolower(c); });
@@ -309,9 +315,34 @@ namespace Downloads {
             return out.empty() ? std::string("未命名") : out;
         }
 
+        std::string primaryArtist(const MusicSearch::Song& song) {
+            for (const std::string& name : song.artistNames) {
+                if (!name.empty()) {
+                    return name;
+                }
+            }
+            return song.artists;
+        }
+
+        std::string fileName(const MusicSearch::Song& song) {
+            switch (naming()) {
+                case Naming::ArtistTitle: return song.artists.empty() ? song.name : song.artists + " - " + song.name;
+                case Naming::TitleArtist: return song.artists.empty() ? song.name : song.name + " - " + song.artists;
+                default: return song.name;
+            }
+        }
+
         std::filesystem::path target(const MusicSearch::Song& song, const std::string& extension) {
-            std::string base = clean(song.artists.empty() ? song.name : song.artists + " - " + song.name);
+            std::string base = clean(fileName(song));
             std::filesystem::path dir = folder();
+            Grouping mode = grouping();
+            if (mode != Grouping::None) {
+                std::string artist = primaryArtist(song);
+                dir /= fromUtf8(clean(artist.empty() ? "未知歌手" : artist));
+                if (mode == Grouping::ArtistAlbum) {
+                    dir /= fromUtf8(clean(song.album.empty() ? "未知专辑" : song.album));
+                }
+            }
             std::filesystem::path path = dir / fromUtf8(base + "." + extension);
             std::error_code error;
             for (int n = 2; std::filesystem::exists(path, error) && n < 1000; n++) {
@@ -665,6 +696,32 @@ namespace Downloads {
 
     double speed() {
         return currentSpeed;
+    }
+
+    Naming naming() {
+        int value = Config::data().value("downloadNaming", (int) Naming::ArtistTitle);
+        if (value < (int) Naming::Title || value > (int) Naming::TitleArtist) {
+            value = (int) Naming::ArtistTitle;
+        }
+        return (Naming) value;
+    }
+
+    void setNaming(Naming value) {
+        Config::data()["downloadNaming"] = (int) value;
+        Config::save();
+    }
+
+    Grouping grouping() {
+        int value = Config::data().value("downloadGrouping", (int) Grouping::None);
+        if (value < (int) Grouping::None || value > (int) Grouping::ArtistAlbum) {
+            value = (int) Grouping::None;
+        }
+        return (Grouping) value;
+    }
+
+    void setGrouping(Grouping value) {
+        Config::data()["downloadGrouping"] = (int) value;
+        Config::save();
     }
 
     std::filesystem::path folder() {
