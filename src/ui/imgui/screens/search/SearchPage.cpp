@@ -3,6 +3,7 @@
 #include "app/music/Account.h"
 #include "app/music/Library.h"
 #include "app/music/MusicSearch.h"
+#include "app/music/Podcasts.h"
 #include "app/player/Player.h"
 #include "ui/imgui/screens/account/LoginDialog.h"
 #include "ui/imgui/screens/shell/Covers.h"
@@ -234,6 +235,7 @@ namespace SearchPage {
                         row.extra = joined({counted(podcast.programs, "期"), podcast.description});
                         row.stat = amount(podcast.subscribers);
                         row.statGlyph = Icon::USER;
+                        row.radio = podcast.id;
                         rows.push_back(std::move(row));
                     }
                     break;
@@ -246,6 +248,7 @@ namespace SearchPage {
                         row.title = voice.name;
                         row.detail = voice.host;
                         row.stat = clock(voice.durationMs);
+                        row.voice = voice.id;
                         rows.push_back(std::move(row));
                     }
                     break;
@@ -261,8 +264,11 @@ namespace SearchPage {
                 return;
             }
             const Row& item = items[(size_t) clicked];
-            if (item.playlist > 0 || item.mv > 0 || item.album > 0 || item.artist > 0 || item.user > 0) {
+            if (item.playlist > 0 || item.mv > 0 || item.album > 0 || item.artist > 0 || item.user > 0 ||
+                item.radio > 0) {
                 MusicRows::open(item);
+            } else if (item.voice > 0 && MusicRows::doubled()) {
+                Podcasts::playProgram(item.voice);
             } else if (item.song > 0 && songs != nullptr && MusicRows::doubled() && (size_t) clicked < songs->size()) {
                 Player::play(*songs, (size_t) clicked);
             }
@@ -306,10 +312,18 @@ namespace SearchPage {
             float listH = (float) items.size() * rowH;
             bool footer = state.loading || !state.problem.empty();
             float contentH = listH + (footer ? STATUS_H : END_GAP) + MainWindow::contentInset();
-            Page::Scroll scroll("search#" + std::to_string(index), top, bottom, contentH, left, width);
+            int playingRow = (index == TAB_SONGS || index == TAB_LYRICS) ? MusicRows::playingIndex(state.songs) : -1;
+            std::string scrollId = "search#" + std::to_string(index);
+            float safeBottom = bottom - MainWindow::contentInset();
+            float viewH = std::max(0.0f, safeBottom - top);
+            float maxScroll = std::max(0.0f, contentH - (bottom - top));
+            bool canLocate = playingRow >= 0 && maxScroll > 1.0f;
+            Page::Scroll scroll(scrollId, top, bottom, contentH, left, width);
             bool blocked = scroll.begin();
+            MusicRows::Locate locate =
+                    MusicRows::prepareLocate("search#locate", right, safeBottom, canLocate, false, Page::occluded());
             float y = top - scroll.offset;
-            rows(items, left, y, width, rowH, top, bottom, blocked,
+            rows(items, left, y, width, rowH, top, bottom, blocked || locate.hovered,
                  index == TAB_SONGS || index == TAB_LYRICS ? &state.songs : nullptr);
             if (state.loading) {
                 Page::spinner((left + right) * 0.5f, y + listH + STATUS_H * 0.5f, 7.0f, UiTheme::accent());
@@ -317,6 +331,10 @@ namespace SearchPage {
                 failure(state.problem, kind, left, right, y + listH, STATUS_H, blocked);
             }
             scroll.end();
+            if (MusicRows::drawLocate(locate, Page::occluded())) {
+                Page::scrollTo(scrollId, MusicRows::locateTarget(0.0f, playingRow, rowH, viewH, maxScroll));
+                MusicRows::flashPlaying();
+            }
             if (state.more && !state.loading && state.problem.empty() && state.started &&
                 scroll.offset + (bottom - top) > contentH - LOAD_AHEAD) {
                 MusicSearch::more(kind);

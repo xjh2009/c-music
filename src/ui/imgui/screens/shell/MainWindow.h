@@ -46,18 +46,25 @@ namespace MainWindow {
     void showSearch(const std::string& query);
     void showPlaylist(std::int64_t id);
     void showMv(std::int64_t id);
-    void showSong(const MusicSearch::Song& song);
+    void showSong(const MusicSearch::Song& song, bool details = false);
     void showDaily();
     void showEvent(std::int64_t id);
     void showAlbum(std::int64_t id);
     void showArtist(std::int64_t id);
     void showUser(std::int64_t id);
     void showRecord(std::int64_t id);
+    void showRadio(std::int64_t id);
+    void showMessages(std::int64_t user);
+    void togglePlayback();
+    void pausePlayback();
+    void skip(bool forward);
     bool canGoBack();
     void goBack();
     Rect panel();
     std::string pageName();
     bool isDragArea(float x, float y);
     void claimTitle(float x, float y, float w, float h);
+    float miniatureRadius(float w, float h);
+    void miniature(float x, float y, float w, float h);
     void draw();
 }

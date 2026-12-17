@@ -5,6 +5,7 @@
 #include <core/base/error.hpp>
 #include <core/client/client.hpp>
 
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <stop_token>
@@ -23,9 +24,11 @@ namespace MusicApi {
     void stop();
     bool ready();
     Client& client();
+    void setClient(std::shared_ptr<Client> client);
+    std::uint64_t sessionId();
+    std::uint64_t requestSessionId();
     void post(Work work, AsyncTasks::Failure fail);
     bool hasSession();
-    unsigned sessionVersion();
     std::string describe(const b_music_base_ncm::Error& error);
     bool switchSession(const std::string& name);
     bool saveSession(const std::string& name);

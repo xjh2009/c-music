@@ -13,6 +13,11 @@ namespace b_music_base_ncm {
 
 namespace MusicSearch {
 
+    struct QualityLimits {
+        std::uint64_t session = 0;
+        std::string play;
+    };
+
     struct Song {
         std::int64_t id = 0;
         std::string name;
@@ -28,6 +33,7 @@ namespace MusicSearch {
         bool vip = false;
         std::vector<std::string> lyric;
         std::string file;
+        QualityLimits limits;
     };
 
     Song songFrom(const b_music_base_ncm::MusicDetail& detail);
@@ -105,6 +111,13 @@ namespace MusicSearch {
         std::vector<Artist> artists;
         std::vector<Album> albums;
         std::vector<Playlist> playlists;
+        std::vector<std::string> suggestions;
+    };
+
+    struct HotWord {
+        std::string word;
+        std::string note;
+        bool marked = false;
     };
 
     void query(const std::string& text);
@@ -114,6 +127,9 @@ namespace MusicSearch {
     bool searching();
     const Results& results();
     const std::string& problem();
+    const std::vector<HotWord>& hotWords();
+    const std::string& hintWord();
+    const std::string& hintQuery();
 
     enum class Kind { Songs, Playlists, Podcasts, Albums, Artists, Mvs, Users, Lyrics, Voices };
     constexpr int KIND_COUNT = 9;

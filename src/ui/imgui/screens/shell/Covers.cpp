@@ -58,6 +58,25 @@ namespace Covers {
             return std::to_string(pixels) + "#" + url;
         }
 
+        std::string canonical(const std::string& url) {
+            static const std::string HOST = ".music.126.net/";
+            size_t scheme = url.find("://");
+            size_t host = url.find(HOST);
+            if (scheme == std::string::npos || host == std::string::npos || host < scheme + 4) {
+                return url;
+            }
+            size_t name = scheme + 3;
+            if (url[name] != 'p') {
+                return url;
+            }
+            for (size_t i = name + 1; i < host; i++) {
+                if (url[i] < '0' || url[i] > '9') {
+                    return url;
+                }
+            }
+            return "https://p1" + url.substr(host);
+        }
+
         std::string sized(const std::string& url, int pixels, int tall) {
             int fetch = std::max(MIN_FETCH, pixels * OVERSAMPLE);
             int fetchTall = tall > 0 ? std::max(1, fetch * tall / std::max(1, pixels)) : fetch;
@@ -316,10 +335,11 @@ namespace Covers {
         }
     }
 
-    uint32_t texture(const std::string& url, int pixels) {
-        if (url.empty() || pixels <= 0) {
+    uint32_t texture(const std::string& source, int pixels) {
+        if (source.empty() || pixels <= 0) {
             return 0;
         }
+        std::string url = canonical(source);
         std::string key = keyOf(url, pixels);
         auto found = entries.find(key);
         if (found == entries.end()) {
@@ -337,13 +357,14 @@ namespace Covers {
         return found->second.state == State::Ready ? found->second.id : 0;
     }
 
-    uint32_t texture(const std::string& url, int width, int height) {
-        if (url.empty() || width <= 0 || height <= 0) {
+    uint32_t texture(const std::string& source, int width, int height) {
+        if (source.empty() || width <= 0 || height <= 0) {
             return 0;
         }
         if (width == height) {
-            return texture(url, width);
+            return texture(source, width);
         }
+        std::string url = canonical(source);
         std::string key = std::to_string(width) + "x" + std::to_string(height) + "#" + url;
         auto found = entries.find(key);
         if (found == entries.end()) {
@@ -362,10 +383,11 @@ namespace Covers {
         return found->second.state == State::Ready ? found->second.id : 0;
     }
 
-    static const Entry* background(const std::string& url, Variant variant) {
-        if (url.empty()) {
+    static const Entry* background(const std::string& source, Variant variant) {
+        if (source.empty()) {
             return nullptr;
         }
+        std::string url = canonical(source);
         std::string key = (variant == Variant::Ambient ? "ambient#" : "palette#") + url;
         auto found = entries.find(key);
         if (found == entries.end()) {
@@ -398,7 +420,7 @@ namespace Covers {
         if (url.empty() || pixels <= 0) {
             return 0;
         }
-        auto found = entries.find(keyOf(url, pixels));
+        auto found = entries.find(keyOf(canonical(url), pixels));
         return found != entries.end() && found->second.state == State::Ready ? found->second.tint : 0;
     }
 

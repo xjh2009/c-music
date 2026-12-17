@@ -58,7 +58,6 @@ endif ()
 
 include(cmake/dependencies.cmake)
 include(cmake/embed.cmake)
-include(cmake/recognition.cmake)
 
 file(GLOB_RECURSE CORE_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/core/*.cpp)
 add_library(core STATIC ${CORE_SOURCES})
@@ -73,6 +72,9 @@ if (MSVC)
     target_compile_options(core PRIVATE /W4 /utf-8 /permissive- /Zc:__cplusplus $<$<COMPILE_LANGUAGE:C,CXX>:/MP>)
 else ()
     target_compile_options(core PRIVATE -Wall -Wextra)
+    set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/src/core/audio/fingerprint.cpp
+                                ${CMAKE_CURRENT_SOURCE_DIR}/src/core/audio/automix.cpp
+            PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
 endif ()
 
 if (MSVC)
@@ -193,27 +195,43 @@ endif ()
 file(GLOB_RECURSE APP_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/app/*.cpp)
 if (WIN32)
     list(FILTER APP_SOURCES EXCLUDE REGEX "/src/app/system/SystemColorsLinux\\.cpp$")
+    list(FILTER APP_SOURCES EXCLUDE REGEX "/src/app/player/MediaControlsLinux\\.cpp$")
 elseif (APPLE)
     list(FILTER APP_SOURCES EXCLUDE REGEX "/src/app/system/SystemColors(Windows|Linux)\\.cpp$")
-    list(APPEND APP_SOURCES src/app/system/SystemColorsMac.mm)
+    list(FILTER APP_SOURCES EXCLUDE REGEX "/src/app/player/MediaControls(Windows|Linux)\\.cpp$")
+    list(APPEND APP_SOURCES src/app/system/SystemColorsMac.mm src/app/player/MediaControlsMac.mm)
 else ()
     list(FILTER APP_SOURCES EXCLUDE REGEX "/src/app/system/SystemColorsWindows\\.cpp$")
+    list(FILTER APP_SOURCES EXCLUDE REGEX "/src/app/player/MediaControlsWindows\\.cpp$")
 endif ()
-add_library(app STATIC ${APP_SOURCES} ${BMS_FINGERPRINT_SOURCE})
+embed_files(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/generated/ChineseTable.cpp HEADER app/music/ChineseTable.h NAMESPACE ChineseTable FILES
+        data third_party/opencc/table.bin)
+list(APPEND APP_SOURCES ${CMAKE_CURRENT_BINARY_DIR}/generated/ChineseTable.cpp)
+add_library(app STATIC ${APP_SOURCES})
 target_include_directories(app PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_include_directories(app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb ${BMS_ZLIB_INCLUDE_DIRS})
 target_compile_definitions(app PUBLIC B_MUSIC_VERSION="${PROJECT_VERSION}")
+set(BMS_GIT_COMMIT "" CACHE STRING "Short git hash shown on the about page when the source has no .git")
+find_package(Git QUIET)
+add_custom_target(git_commit
+        COMMAND ${CMAKE_COMMAND} -DGIT=${GIT_EXECUTABLE} -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+                -DCOMMIT=${BMS_GIT_COMMIT} -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/generated/GitCommit.h
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/git_commit.cmake
+        BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/generated/GitCommit.h
+        VERBATIM)
+add_dependencies(app git_commit)
+target_include_directories(app PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
 target_link_libraries(app PUBLIC core nlohmann_json::nlohmann_json ZLIB::ZLIB)
-target_link_libraries(app PUBLIC ffmpeg miniaudio PRIVATE ${BMS_CURL_TARGET} m3)
+target_link_libraries(app PUBLIC ffmpeg miniaudio PRIVATE ${BMS_CURL_TARGET})
 if (WIN32)
     target_compile_definitions(app PRIVATE NOMINMAX)
 endif ()
 if (WIN32)
-    target_link_libraries(app PUBLIC shell32 ole32 advapi32 crypt32)
+    target_link_libraries(app PUBLIC shell32 ole32 advapi32 crypt32 mfplat mfreadwrite mfuuid windowsapp)
 elseif (APPLE)
-    target_link_libraries(app PUBLIC "-framework Foundation" "-framework AppKit")
+    target_link_libraries(app PUBLIC "-framework Foundation" "-framework AppKit" "-framework MediaPlayer")
 else ()
-    target_link_libraries(app PUBLIC ${BMS_SDL3_TARGET})
+    target_link_libraries(app PUBLIC ${BMS_SDL3_TARGET} ${CMAKE_DL_LIBS})
 endif ()
 
 embed_files(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/generated/EmbeddedSounds.cpp HEADER ui/imgui/screens/shell/EmbeddedSounds.h NAMESPACE EmbeddedSounds FILES

@@ -1,4 +1,5 @@
 #include "Overlay.h"
+#include "../menu/ContextMenu.h"
 #include "../menu/MenuItems.h"
 #include "../panel/NewUi.h"
 #include "../value/Values.h"
@@ -80,6 +81,7 @@ bool SubOverlay::isOpen() {
 }
 
 void SubOverlay::release() {
+    NewUi::draggingPicker.clear();
     NewUi::subInlinePicker.clear();
     NewUi::subOwner.clear();
     NewUi::subParent.clear();
@@ -121,6 +123,11 @@ void MenuOverlay::draw() {
     NewUi::menuLayer();
 }
 
+bool MenuOverlay::scroll(double amount) {
+    NewUi::contextMenu.scroll(NewUi::mouseX, NewUi::mouseY, amount);
+    return true;
+}
+
 bool PopupOverlay::isOpen() {
     return NewUi::popupOpen;
 }
@@ -145,6 +152,7 @@ bool PickerOverlay::isOpen() {
 }
 
 void PickerOverlay::release() {
+    NewUi::draggingPicker.clear();
     if (!NewUi::pickerOwner.empty() && NewUi::pickerOwner == NewUi::pickerModeOwner) {
         NewUi::pickerModeOwner.clear();
     }

@@ -3,16 +3,19 @@
 #include "app/music/MusicSearch.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <vector>
 
 namespace Player {
 
     enum class State { Idle, Loading, Playing, Paused };
-    enum class Mode { Order, Loop, Single, Shuffle };
+    enum class Mode { Order, Loop, Single, Shuffle, Heart, Roam };
+    enum class Taste { Default, Familiar, Explore };
     enum class Quality { Standard, Higher, Exhigh, Lossless, Hires, Jyeffect, Sky, Jymaster };
 
-    constexpr int MODE_COUNT = 4;
+    constexpr int MODE_COUNT = 6;
+    constexpr int TASTE_COUNT = 3;
     constexpr int QUALITY_COUNT = 8;
 
     void start();
@@ -20,6 +23,7 @@ namespace Player {
     void stop();
 
     void play(const std::vector<MusicSearch::Song>& songs, size_t index);
+    void replaceQueue(const std::vector<MusicSearch::Song>& songs, size_t index, bool start);
     void jump(size_t index);
     void playNext(const std::vector<MusicSearch::Song>& songs);
     void playNow(const MusicSearch::Song& song);
@@ -37,6 +41,8 @@ namespace Player {
     State state();
     bool playbackRequested();
     bool waiting();
+    std::uint64_t seeks();
+    double seekedTo();
     const MusicSearch::Song* current();
     const std::vector<MusicSearch::Song>& queue();
     size_t index();
@@ -53,6 +59,12 @@ namespace Player {
     void setMuted(bool value);
     bool fade();
     void setFade(bool value);
+    bool automix();
+    void setAutomix(bool value);
+    double speed();
+    bool unblock();
+    void setUnblock(bool value);
+    void setSpeed(double value);
     bool volumeBalance();
     void setVolumeBalance(bool value);
     std::vector<std::string> outputDevices();
@@ -62,10 +74,18 @@ namespace Player {
 
     Mode mode();
     void setMode(Mode value);
+    Mode nextMode();
     const char* modeName(Mode value);
+    void roam();
+    void dislike();
+    Taste taste();
+    void setTaste(Taste value);
 
     Quality quality();
     void setQuality(Quality value);
+    void requestQuality();
+    bool canPlayQuality(Quality value);
+    bool canSetQuality(Quality value);
     const char* qualityName(Quality value);
     const std::string& level();
     bool trial();

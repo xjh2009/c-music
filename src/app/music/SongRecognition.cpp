@@ -1,6 +1,6 @@
 #include "app/music/SongRecognition.h"
 
-#include "app/music/AudioFingerprint.h"
+#include <core/audio/fingerprint.hpp>
 #include "app/music/MusicApi.h"
 
 #if defined(_WIN32) || defined(__ANDROID__)
@@ -23,7 +23,7 @@ namespace SongRecognition {
     namespace {
         using Clock = std::chrono::steady_clock;
         constexpr int SECONDS = 6;
-        constexpr std::size_t SAMPLE_COUNT = AudioFingerprint::SAMPLE_RATE * SECONDS;
+        constexpr std::size_t SAMPLE_COUNT = b_music_base_ncm::audio::kFingerprintSampleRate * SECONDS;
 
         State current = State::Idle;
         std::atomic<unsigned> generation{0};
@@ -72,7 +72,7 @@ namespace SongRecognition {
             auto config = ma_device_config_init(ma_device_type_loopback);
             config.capture.format = ma_format_f32;
             config.capture.channels = 1;
-            config.sampleRate = AudioFingerprint::SAMPLE_RATE;
+            config.sampleRate = b_music_base_ncm::audio::kFingerprintSampleRate;
             config.dataCallback = record;
             const ma_backend backend = ma_backend_wasapi;
             if (ma_device_init_ex(&backend, 1, nullptr, &config, &device) == MA_SUCCESS) {
@@ -117,20 +117,15 @@ namespace SongRecognition {
             }
             current = State::Matching;
             const unsigned request = generation.load();
-            MusicApi::request<std::vector<b_music_base_ncm::MusicDetail>>(
+            MusicApi::request<std::vector<b_music_base_ncm::AudioMatch>>(
                     [clip = std::move(clip), request](MusicApi::Client& client)
-                            -> MusicApi::Result<std::vector<b_music_base_ncm::MusicDetail>> {
-                        const auto fingerprint = AudioFingerprint::encode(clip);
+                            -> MusicApi::Result<std::vector<b_music_base_ncm::AudioMatch>> {
                         if (request != generation.load()) {
-                            return std::vector<b_music_base_ncm::MusicDetail>{};
+                            return std::vector<b_music_base_ncm::AudioMatch>{};
                         }
-                        if (fingerprint.empty()) {
-                            return b_music_base_ncm::make_error(b_music_base_ncm::Errc::ApiError,
-                                                                "Unable to generate audio fingerprint", "fingerprint");
-                        }
-                        return client.audio_fingerprint_match({}, SECONDS, fingerprint);
+                        return client.recognize_audio(clip);
                     },
-                    [request](MusicApi::Result<std::vector<b_music_base_ncm::MusicDetail>> matched) {
+                    [request](MusicApi::Result<std::vector<b_music_base_ncm::AudioMatch>> matched) {
                         if (request != generation.load()) {
                             return;
                         }
@@ -141,9 +136,9 @@ namespace SongRecognition {
                         }
                         for (const auto& item : *matched) {
                             if (std::none_of(results.begin(), results.end(), [&item](const auto& song) {
-                                    return song.id == item.song_id;
+                                    return song.id == item.song.song_id;
                                 })) {
-                                results.push_back(MusicSearch::songFrom(item));
+                                results.push_back(MusicSearch::songFrom(item.song));
                             }
                             if (results.size() == 3) {
                                 break;
@@ -272,7 +267,7 @@ namespace SongRecognition {
             }
             std::vector<float> clip(SAMPLE_COUNT);
             const auto frames = ma_convert_frames(clip.data(), clip.size(), ma_format_f32, 1,
-                                                  AudioFingerprint::SAMPLE_RATE, input.data(), input.size(),
+                                                  b_music_base_ncm::audio::kFingerprintSampleRate, input.data(), input.size(),
                                                   ma_format_s16, 1, rate);
             if (frames != clip.size()) {
                 fail("无法转换系统播放音频");

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <core/audio/automix.hpp>
+#include <core/audio/fingerprint.hpp>
 #include <core/base/error.hpp>
 #include <core/base/types.hpp>
 #include <core/client/client.hpp>

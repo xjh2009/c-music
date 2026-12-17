@@ -12,6 +12,7 @@
 #include "ui/imgui/panel/UiCursor.h"
 #include "ui/imgui/panel/UiWidgets.h"
 #include "ui/imgui/screens/music/MusicGrid.h"
+#include "ui/imgui/screens/music/MusicMenus.h"
 #include "ui/imgui/screens/music/MusicRows.h"
 #include "ui/imgui/menu/MenuItems.h"
 #include "ui/imgui/panel/NewUi.h"
@@ -243,21 +244,33 @@ namespace ShelfPages {
         bool footer = recent.loading || !recent.problem.empty() || items.empty();
         float contentH = listOffset + (float) items.size() * MusicRows::ROW_H + MusicGrid::footerHeight(footer) +
                 MainWindow::contentInset();
+        int playingRow = MusicRows::playingIndex(songs);
+        float safeBottom = bottom - MainWindow::contentInset();
+        float viewH = std::max(0.0f, safeBottom - top);
+        float maxScroll = std::max(0.0f, contentH - (bottom - top));
+        bool canLocate = playingRow >= 0 && maxScroll > 1.0f;
         Page::Scroll scroll("recent", top, bottom, contentH, left, width);
         bool blocked = scroll.begin();
+        MusicRows::Locate locate =
+                MusicRows::prepareLocate("recent#locate", right, safeBottom, canLocate, false, Page::occluded());
         float y = top - scroll.offset;
         if (y + TITLE_H > top) {
             heading("最近播放", items.empty() ? std::string() : std::to_string(items.size()) + " 首", left, right, y,
                     songs, "recent", blocked);
         }
         float listY = y + listOffset;
-        rows(items, songs, left, listY, width, top, bottom, blocked);
+        rows(items, songs, left, listY, width, top, bottom, blocked || locate.hovered);
         float footY = listY + (float) items.size() * MusicRows::ROW_H;
         if (MusicGrid::footer("recent#status", recent.problem, recent.loading && items.empty(), items.empty(),
                               "还没有播放记录", left, right, footY, blocked)) {
             Shelf::refreshRecent();
         }
         scroll.end();
+        if (MusicRows::drawLocate(locate, Page::occluded())) {
+            Page::scrollTo("recent",
+                           MusicRows::locateTarget(listOffset, playingRow, MusicRows::ROW_H, viewH, maxScroll));
+            MusicRows::flashPlaying();
+        }
     }
 
     void drawCloud() {
@@ -271,10 +284,10 @@ namespace ShelfPages {
         std::vector<MusicRows::Row> items;
         for (const Shelf::Stored& stored : cloud.items) {
             songs.push_back(stored.song);
-            MusicRows::Row row = MusicRows::songRow(stored.song);
+            MusicRows::Row row = MusicRows::songRow(stored.song, MusicMenus::CLOUD);
             row.key = "cloud#" + row.key;
             row.stat = amount(stored.size);
-            std::int64_t song = stored.song.id;
+            std::int64_t song = stored.cloudId;
             row.remove = [song](float x, float y) {
                 NewUi::openMenu(
                         "cloud#remove",
@@ -295,8 +308,15 @@ namespace ShelfPages {
         bool footer = cloud.loading || cloud.more || !cloud.problem.empty() || items.empty();
         float contentH = listOffset + (float) items.size() * MusicRows::ROW_H + MusicGrid::footerHeight(footer) +
                 MainWindow::contentInset();
+        int playingRow = MusicRows::playingIndex(songs);
+        float safeBottom = bottom - MainWindow::contentInset();
+        float viewH = std::max(0.0f, safeBottom - top);
+        float maxScroll = std::max(0.0f, contentH - (bottom - top));
+        bool canLocate = playingRow >= 0 && maxScroll > 1.0f;
         Page::Scroll scroll("cloud", top, bottom, contentH, left, width);
         bool blocked = scroll.begin();
+        MusicRows::Locate locate =
+                MusicRows::prepareLocate("cloud#locate", right, safeBottom, canLocate, false, Page::occluded());
         float y = top - scroll.offset;
         if (y + TITLE_H > top) {
             float playX = heading("音乐网盘", cloud.count > 0 ? std::to_string(cloud.count) + " 首" : std::string(),
@@ -325,13 +345,18 @@ namespace ShelfPages {
             }
         }
         float listY = y + listOffset;
-        rows(items, songs, left, listY, width, top, bottom, blocked);
+        rows(items, songs, left, listY, width, top, bottom, blocked || locate.hovered);
         float footY = listY + (float) items.size() * MusicRows::ROW_H;
         if (MusicGrid::footer("cloud#status", cloud.problem, cloud.loading || cloud.more, items.empty(),
                               "网盘里还没有歌曲", left, right, footY, blocked)) {
             Shelf::moreCloud();
         }
         scroll.end();
+        if (MusicRows::drawLocate(locate, Page::occluded())) {
+            Page::scrollTo("cloud",
+                           MusicRows::locateTarget(listOffset, playingRow, MusicRows::ROW_H, viewH, maxScroll));
+            MusicRows::flashPlaying();
+        }
         if (cloud.problem.empty() && scroll.offset + (bottom - top) > contentH - LOAD_AHEAD) {
             Shelf::moreCloud();
         }
@@ -340,8 +365,6 @@ namespace ShelfPages {
     namespace {
         constexpr const char* FOLDER_DIALOG = "local#folders";
         constexpr float FOLDER_W = 420.0f;
-        constexpr float FOLDER_ROW = 36.0f;
-        constexpr float FOLDER_GAP = 4.0f;
         constexpr float CHECK_SIZE = 16.0f;
 
         std::vector<LocalMusic::Folder> pendingFolders;
@@ -349,7 +372,7 @@ namespace ShelfPages {
         int localRevision = -1;
 
         float folderHeight() {
-            return Dialog::HEADER + FOLDER_GAP + (float) pendingFolders.size() * FOLDER_ROW + 20.0f + Dialog::FOOTER;
+            return Dialog::HEADER + (float) pendingFolders.size() * Dialog::ROW_H + Dialog::GAP + Dialog::FOOTER;
         }
 
         void checkBox(float x, float cy, bool checked, float lit) {
@@ -366,27 +389,26 @@ namespace ShelfPages {
         void folderRow(size_t index, float x, float y, float w) {
             LocalMusic::Folder& folder = pendingFolders[index];
             std::string id = "local#folder#" + std::to_string(index);
-            float cy = y + FOLDER_ROW * 0.5f;
+            float cy = y + Dialog::ROW_H * 0.5f;
             float removeX = x + w - 10.0f;
             bool overRemove = folder.custom && NewUi::hit(removeX - 14.0f, cy - 14.0f, 28.0f, 28.0f);
-            bool hovered = !overRemove && NewUi::hit(x, y, w, FOLDER_ROW);
+            bool hovered = !overRemove && NewUi::hit(x, y, w, Dialog::ROW_H);
             float lit = UiState::motion(id + "#hover", hovered ? 1.0f : 0.0f, 20.0f);
             checkBox(x, cy, folder.checked, lit);
             float textX = x + CHECK_SIZE + 12.0f;
             float room = std::max(0.0f, (folder.custom ? removeX - 20.0f : x + w) - textX);
             UiRender::textLine(UiFont::fitEnd(folder.label, UiFont::MEDIUM, UiWidgets::TEXT_CONTROL, room), textX, y,
-                               FOLDER_ROW, UiRender::mix(UiTheme::textSecondary(), UiTheme::textPrimary(), lit),
+                               Dialog::ROW_H, UiRender::mix(UiTheme::textSecondary(), UiTheme::textPrimary(), lit),
                                UiFont::MEDIUM, UiWidgets::TEXT_CONTROL);
             if (folder.custom &&
                 MusicRows::glyphButton(id + "#remove", Icon::CLOSE, "移除", removeX, cy, 11.0f, UiTheme::textFaint(),
                                        UiTheme::textPrimary(), true, false)) {
                 pendingFolders.erase(pendingFolders.begin() + (std::ptrdiff_t) index);
-                Dialog::resize(FOLDER_DIALOG, FOLDER_W, folderHeight());
                 return;
             }
             if (hovered) {
                 UiCursor::hand();
-                if (NewUi::click(x, y, w, FOLDER_ROW)) {
+                if (NewUi::click(x, y, w, Dialog::ROW_H)) {
                     UiSound::request(UiSound::TICK);
                     folder.checked = !folder.checked;
                 }
@@ -403,9 +425,6 @@ namespace ShelfPages {
                     pendingFolders.push_back(std::move(folder));
                 }
             }
-            if (Dialog::isOpen(FOLDER_DIALOG)) {
-                Dialog::resize(FOLDER_DIALOG, FOLDER_W, folderHeight());
-            }
         }
 
         void folderBody(float x, float y, float w, float h) {
@@ -414,19 +433,18 @@ namespace ShelfPages {
             }
             float left = x + Dialog::PAD;
             float width = w - Dialog::PAD * 2.0f;
+            float cy = y + Dialog::HEADER;
             for (size_t i = 0; i < pendingFolders.size(); i++) {
-                folderRow(i, left, y + Dialog::HEADER + FOLDER_GAP + (float) i * FOLDER_ROW, width);
+                folderRow(i, left, cy, width);
+                cy += Dialog::ROW_H;
             }
-            float buttonY = y + h - Dialog::FOOTER;
+            Dialog::fit(cy);
             const std::string add = "添加文件夹";
-            if (Page::button("local#folders#add", add, left, buttonY, Dialog::buttonWidth(add, Icon::FOLDER_PLUS),
-                             false, false, Icon::FOLDER_PLUS, Dialog::BUTTON_H)) {
+            if (Dialog::button("local#folders#add", add, left, Dialog::footerTop(y, h),
+                               Dialog::buttonWidth(add, Icon::FOLDER_PLUS), false, false, false, Icon::FOLDER_PLUS)) {
                 FileDialog::openFolder("选择要扫描的文件夹", addFolders);
             }
-            const std::string confirm = "确认";
-            float confirmW = Dialog::buttonWidth(confirm);
-            if (Page::button("local#folders#confirm", confirm, left + width - confirmW, buttonY, confirmW, true, false,
-                             0, Dialog::BUTTON_H)) {
+            if (Dialog::footer(x, y, w, h, {{"local#folders#confirm", "确认", true}}) == 0) {
                 LocalMusic::apply(pendingFolders);
                 localRevision = -1;
                 Dialog::close();
@@ -476,8 +494,15 @@ namespace ShelfPages {
         bool footer = busy || localRows.empty();
         float contentH = listOffset + (float) localRows.size() * MusicRows::ROW_H + MusicGrid::footerHeight(footer) +
                 MainWindow::contentInset();
+        int playingRow = MusicRows::playingIndex(songs, true);
+        float safeBottom = bottom - MainWindow::contentInset();
+        float viewH = std::max(0.0f, safeBottom - top);
+        float maxScroll = std::max(0.0f, contentH - (bottom - top));
+        bool canLocate = playingRow >= 0 && maxScroll > 1.0f;
         Page::Scroll scroll("local", top, bottom, contentH, left, width);
         bool blocked = scroll.begin();
+        MusicRows::Locate locate =
+                MusicRows::prepareLocate("local#locate", right, safeBottom, canLocate, false, Page::occluded());
         float y = top - scroll.offset;
         if (y + TITLE_H > top) {
             float playX = heading("本地音乐", songs.empty() ? std::string() : std::to_string(songs.size()) + " 首",
@@ -496,7 +521,7 @@ namespace ShelfPages {
             }
         }
         float listY = y + listOffset;
-        rows(localRows, songs, left, listY, width, top, bottom, blocked);
+        rows(localRows, songs, left, listY, width, top, bottom, blocked || locate.hovered);
         float footY = listY + (float) localRows.size() * MusicRows::ROW_H;
         if (MusicGrid::footer("local#status", std::string(), busy && localRows.empty(), localRows.empty(),
                               LocalMusic::scanned() ? "没有找到本地音乐" : std::string(), left, right, footY,
@@ -504,5 +529,10 @@ namespace ShelfPages {
             LocalMusic::refresh();
         }
         scroll.end();
+        if (MusicRows::drawLocate(locate, Page::occluded())) {
+            Page::scrollTo("local",
+                           MusicRows::locateTarget(listOffset, playingRow, MusicRows::ROW_H, viewH, maxScroll));
+            MusicRows::flashPlaying();
+        }
     }
 }

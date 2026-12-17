@@ -67,6 +67,7 @@ namespace NewUi {
     bool rightClick;
     bool middleClick;
     std::string draggingSlider;
+    std::string draggingPicker;
     std::string sliderEditing;
     bool focusFieldLive = false;
     bool escapePending = false;
@@ -120,6 +121,8 @@ namespace NewUi {
     std::string hoveredColorChannel;
     std::shared_ptr<KeyValue> bindingKey;
     std::shared_ptr<ShortcutValue> recordingShortcut;
+    long long recordingSeen = 0;
+    long long recordedFrame = -1;
     std::string textEditing;
     std::shared_ptr<TextValue> textEditValue;
     std::string scrollDragOwner;
@@ -301,7 +304,13 @@ namespace NewUi {
         UiFont::ensureBaseFonts();
         mouseX = io.MousePos.x / UiRender::unit() / UiRender::uiScale;
         mouseY = io.MousePos.y / UiRender::unit() / UiRender::uiScale;
+        if (recordingShortcut != nullptr && frameCounter > recordingSeen + 1) {
+            recordingShortcut = nullptr;
+        }
         pollInput();
+        if (!mouseDown && !draggingPicker.empty()) {
+            draggingPicker.clear();
+        }
         frameCounter++;
         caretTimer += UiRender::deltaTime();
         docHoverNext.clear();
@@ -343,6 +352,7 @@ namespace NewUi {
             clickConsumed = true;
         } else if (rightClick && outside) {
             UiOverlays::closeAll();
+            draggingPicker.clear();
         }
         if (pendingClick && !overlayBlocks(mouseX, mouseY) && !UiOverlays::blocks(mouseX, mouseY)) {
             int clicked = windowAt(mouseX, mouseY);
@@ -388,6 +398,7 @@ namespace NewUi {
         s.armW = armW;
         s.armH = armH;
         s.draggingSlider = draggingSlider;
+        s.draggingPicker = draggingPicker;
         s.scrollDragOwner = scrollDragOwner;
         s.tooltipText = tooltipText;
         s.tooltipX = tooltipX;
@@ -430,6 +441,7 @@ namespace NewUi {
         armW = s.armW;
         armH = s.armH;
         draggingSlider = s.draggingSlider;
+        draggingPicker = s.draggingPicker;
         scrollDragOwner = s.scrollDragOwner;
         tooltipText = s.tooltipText;
         tooltipX = s.tooltipX;
@@ -540,6 +552,9 @@ namespace NewUi {
     }
 
     bool hit(float x, float y, float w, float h) {
+        if (!draggingPicker.empty()) {
+            return false;
+        }
         if (!rawHit(x, y, w, h)) {
             return false;
         }
@@ -677,6 +692,7 @@ namespace NewUi {
             hooks.onCloseAllOverlays();
         }
         UiOverlays::closeAll();
+        draggingPicker.clear();
         bindingKey = nullptr;
         recordingShortcut = nullptr;
         cancelColorEdit();
@@ -841,9 +857,11 @@ namespace NewUi {
         if (options.size() <= 6) {
             return 0;
         }
+        const std::string active = choice->label();
         int index = -1;
         for (size_t i = 0; i < options.size() && index < 0; i++) {
-            if (choice->selected(options[i])) {
+            const auto& option = options[i];
+            if (choice->selected(option) || (!choice->optionEnabled(option) && choice->optionLabel(option) == active)) {
                 index = (int) i;
             }
         }
@@ -969,13 +987,23 @@ namespace NewUi {
         if (popupOpen && search && popupSearchFocused && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
             UiOverlays::close(UiOverlays::popup);
         }
+        int firstEnabled = 0;
+        if (search && !query.empty()) {
+            while (firstEnabled < count && !choice->optionEnabled(options[firstEnabled])) {
+                firstEnabled++;
+            }
+        }
         if (popupOpen && search && popupSearchFocused && !query.empty() && count > 0 &&
             (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false))) {
-            UiSound::request(UiSound::TICK);
-            choice->choose(options.front());
-            if (!popupMulti) {
-                popupOpen = false;
-                endPopupSearch();
+            if (firstEnabled < count) {
+                UiSound::request(UiSound::TICK);
+                choice->choose(options[firstEnabled]);
+                if (!popupMulti) {
+                    popupOpen = false;
+                    endPopupSearch();
+                }
+            } else {
+                UiInput::focus(INPUT_POPUP, 40);
             }
         }
         static std::vector<std::string> measuredLabels;
@@ -1121,8 +1149,10 @@ namespace NewUi {
                 continue;
             }
             bool inView = mouseY >= viewTop && mouseY <= viewTop + viewH;
-            bool keyTarget = search && i == 0 && !query.empty() && !rawHit(px, viewTop, sizeX, viewH);
-            bool rowHover = popupOpen && popupDragFrom < 0 && ((hit(rx, ry, rowW, 32) && inView) || keyTarget);
+            bool keyTarget = search && i == firstEnabled && !query.empty() && !rawHit(px, viewTop, sizeX, viewH);
+            bool enabled = choice->optionEnabled(option);
+            bool rowHover =
+                    enabled && popupOpen && popupDragFrom < 0 && ((hit(rx, ry, rowW, 32) && inView) || keyTarget);
             float hover = UiState::motion("popup#row" + option, rowHover ? 1.0f : 0.0f, 22.0f);
             float lift = UiState::motion("popup#lift" + option, 0.0f, 16.0f);
             if (lift > 0.001f) {
@@ -1132,7 +1162,10 @@ namespace NewUi {
                 UiRender::roundRect(rx + 2, ry + 2, rowW - 4, 28, 8, UiTheme::surfaceRaised());
                 UiRender::alphaMul = savedLiftAlpha;
             }
-            popupRow(option, rx, ry, rowW, textIndent, checkColumn, hover, reorderable);
+            popupRow(option, rx, ry, rowW, textIndent, checkColumn, enabled ? hover : 0.0f, reorderable);
+            if (!enabled) {
+                continue;
+            }
             if (reorderable && accepts && popupDragFrom < 0 && inView && pendingClick && !clickConsumed &&
                 hit(rx + rowW - 26, ry, 26, 32)) {
                 clickConsumed = true;
@@ -1797,6 +1830,7 @@ namespace NewUi {
 
     void openPicker(const std::shared_ptr<ColorValue>& color, float x, float y) {
         bool same = color->owner == pickerOwner;
+        draggingPicker.clear();
         cancelColorEdit();
         if (same) {
             UiOverlays::close(UiOverlays::picker);
@@ -1866,6 +1900,7 @@ namespace NewUi {
     void colorPickerLayer() {
         if (!pickerOwner.empty() && (pickerColor == nullptr || !pickerColor->available())) {
             pickerOwner.clear();
+            draggingPicker.clear();
         }
         float open = UiState::motionFrom("picker#open", !pickerOwner.empty() ? 1.0f : 0.0f, 12.0f, 0.0f);
         if (open < 0.002f || pickerOwner.empty()) {
@@ -1972,6 +2007,7 @@ namespace NewUi {
         }
         UiOverlays::open(UiOverlays::menu);
         contextMenu.closeChild();
+        contextMenu.resetScroll();
         menuOwner = owner;
         menuItems = std::move(items);
         menuX = x;
@@ -2126,6 +2162,10 @@ namespace NewUi {
         return ImGui::GetIO().KeyCtrl;
     }
 
+    bool capturingShortcut() {
+        return recordingShortcut != nullptr || recordedFrame == frameCounter;
+    }
+
     bool onKeyPress(int key, int action) {
         if (action == 0) {
             return false;
@@ -2137,6 +2177,7 @@ namespace NewUi {
             return true;
         }
         if (recordingShortcut != nullptr) {
+            recordedFrame = frameCounter + 1;
             if (UiKeys::modifierKey(key)) {
                 return true;
             }
@@ -2482,6 +2523,7 @@ namespace NewUi {
                 pendingRelease = true;
                 mouseDown = false;
                 draggingSlider.clear();
+                draggingPicker.clear();
                 scrollDragOwner.clear();
             }
         } else if (button == 1 && action == 1) {

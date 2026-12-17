@@ -22,8 +22,10 @@ public:
         std::vector<std::uint8_t> rgba;
     };
 
+    enum class Purpose { Playback, Preload, Export };
+
     MediaSession(std::string url, std::int64_t size, int sampleRate, bool video, double start,
-                 std::string referer = {}, bool preloading = false);
+                 Purpose purpose = Purpose::Playback, std::string referer = {});
     ~MediaSession();
     MediaSession(const MediaSession&) = delete;
     MediaSession& operator=(const MediaSession&) = delete;
@@ -38,6 +40,7 @@ public:
     bool paused() const;
     void seek(double seconds);
     double position() const;
+    std::uint64_t seeks() const;
     double duration() const;
     bool opened() const;
     bool buffering() const;
@@ -67,6 +70,7 @@ private:
     std::int64_t expected = 0;
     int rate = 48000;
     bool wantVideo = false;
+    bool analysed = true;
     double startAt = 0.0;
 
     std::unique_ptr<ByteSource> stream;
@@ -92,6 +96,7 @@ private:
     std::atomic<bool> endedFlag{false};
     std::atomic<bool> videoFlag{false};
     std::atomic<bool> seekPending{false};
+    std::atomic<std::uint64_t> seekCount{0};
     std::atomic<double> seekTarget{0.0};
     std::atomic<double> clockBase{0.0};
     std::atomic<std::int64_t> played{0};

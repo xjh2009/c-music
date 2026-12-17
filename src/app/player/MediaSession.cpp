@@ -135,24 +135,25 @@ std::string MediaSession::local(const std::string& path) {
 }
 
 MediaSession::MediaSession(std::string url, std::int64_t size, int sampleRate, bool video, double start,
-                           std::string referer, bool preloading)
+                           Purpose purpose, std::string referer)
     : url(std::move(url)),
       expected(size),
       rate(sampleRate > 0 ? sampleRate : 48000),
       wantVideo(video),
+      analysed(purpose != Purpose::Export && !video),
       startAt(std::max(0.0, start)),
-      pausedFlag(preloading) {
+      pausedFlag(purpose == Purpose::Preload) {
     quiet();
     ring.assign((size_t) (rate * RING_SECONDS) * 2, 0.0f);
     clockBase = startAt;
-    if (!wantVideo) {
+    if (analysed) {
         AudioPitch::begin(this);
     }
     if (this->url.rfind(LOCAL_PREFIX, 0) == 0) {
         std::string local = this->url.substr(std::string_view(LOCAL_PREFIX).size());
         stream = std::make_unique<FileStream>(std::filesystem::path(std::u8string(local.begin(), local.end())));
     } else {
-        auto remote = std::make_unique<HttpStream>(this->url, expected, std::move(referer), preloading);
+        auto remote = std::make_unique<HttpStream>(this->url, expected, std::move(referer), purpose == Purpose::Preload);
         http = remote.get();
         stream = std::move(remote);
     }
@@ -337,7 +338,7 @@ bool MediaSession::writeAudio(const float* samples, int frameCount) {
         }
         count += take;
         guard.unlock();
-        if (!wantVideo) {
+        if (analysed) {
             AudioPitch::feed(this, samples + (size_t) offset * 2, (int) take, rate, at);
         }
         offset += (int) take;
@@ -526,6 +527,7 @@ void MediaSession::seek(double seconds) {
     }
     endedFlag = false;
     drained = false;
+    seekCount++;
     seekPending = true;
     wake.notify_all();
     frameWake.notify_all();
@@ -535,6 +537,10 @@ double MediaSession::position() const {
     double value = clockBase + (double) played / rate;
     double total = length;
     return total > 0.0 ? std::min(value, total) : value;
+}
+
+std::uint64_t MediaSession::seeks() const {
+    return seekCount;
 }
 
 double MediaSession::duration() const {

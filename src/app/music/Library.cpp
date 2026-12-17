@@ -3,11 +3,15 @@
 #include "app/music/Albums.h"
 #include "app/music/Artists.h"
 #include "app/music/Home.h"
+#include "app/music/Messages.h"
+#include "app/music/Together.h"
 #include "app/music/Events.h"
 #include "app/music/Shelf.h"
 #include "app/music/Users.h"
 #include "app/music/MusicApi.h"
 #include "app/music/Playlists.h"
+#include "app/music/Podcasts.h"
+#include "app/music/Share.h"
 #include "app/system/Notices.h"
 
 #include <algorithm>
@@ -28,6 +32,12 @@ namespace Library {
         std::int64_t likedId = 0;
         std::unordered_set<std::int64_t> likedSongs;
         int generation = 0;
+
+        std::string reason(const b_music_base_ncm::Error& error) {
+            bool readable = !error.message.empty() && (unsigned char) error.message[0] >= 0x80;
+            return error.code == b_music_base_ncm::Errc::ApiError && readable ? error.message
+                                                                              : MusicApi::describe(error);
+        }
 
         std::string brief(const std::string& name) {
             size_t count = 0;
@@ -53,6 +63,10 @@ namespace Library {
 
     std::int64_t liked() {
         return likedId;
+    }
+
+    std::int64_t sample() {
+        return likedSongs.empty() ? 0 : *likedSongs.begin();
     }
 
     void refresh() {
@@ -133,10 +147,72 @@ namespace Library {
         Home::clear();
         Events::clear();
         Shelf::clear();
+        Podcasts::clear();
+        Messages::clear();
+        Share::clear();
+        Together::clear();
         createdList.clear();
         subscribedList.clear();
         likedId = 0;
         likedSongs.clear();
+    }
+
+    void create(const std::string& name, bool secret, std::function<void(std::int64_t, const std::string&)> done) {
+        if (!MusicApi::ready()) {
+            if (done) {
+                done(0, "暂时无法创建，请稍后重试");
+            }
+            return;
+        }
+        int serial = generation;
+        MusicApi::request<b_music_base_ncm::PlaylistSummary>(
+                [name, secret](MusicApi::Client& client) { return client.create_playlist(name, secret); },
+                [serial, done](MusicApi::Result<b_music_base_ncm::PlaylistSummary> result) {
+                    if (!result || result->id <= 0) {
+                        if (done) {
+                            done(0, !result ? reason(result.error()) : std::string("创建失败，请稍后重试"));
+                        }
+                        return;
+                    }
+                    if (serial == generation) {
+                        createdList.insert(createdList.begin(),
+                                           Playlist{result->id, result->name, result->cover_img_url});
+                    }
+                    if (done) {
+                        done(result->id, std::string());
+                    }
+                });
+    }
+
+    void move(size_t from, size_t to) {
+        if (from >= createdList.size() || to >= createdList.size() || from == to || !MusicApi::ready()) {
+            return;
+        }
+        std::vector<Playlist> before = createdList;
+        Playlist moved = createdList[from];
+        createdList.erase(createdList.begin() + (std::ptrdiff_t) from);
+        createdList.insert(createdList.begin() + (std::ptrdiff_t) to, std::move(moved));
+        std::vector<std::int64_t> ids;
+        if (likedId > 0) {
+            ids.push_back(likedId);
+        }
+        for (const Playlist& playlist : createdList) {
+            ids.push_back(playlist.id);
+        }
+        int serial = generation;
+        MusicApi::request<bool>([ids](MusicApi::Client& client) { return client.update_playlist_order(ids); },
+                                [serial, before = std::move(before)](MusicApi::Result<bool> result) {
+                                    if (result && *result) {
+                                        return;
+                                    }
+                                    Notices::add(Notices::Kind::Failed,
+                                                 !result ? MusicApi::describe(result.error())
+                                                         : std::string("调整顺序失败，请稍后重试"),
+                                                 3000);
+                                    if (serial == generation) {
+                                        createdList = before;
+                                    }
+                                });
     }
 
     bool likes(std::int64_t song) {
@@ -148,12 +224,12 @@ namespace Library {
             likedSongs.insert(song);
         } else if (likedSongs.erase(song) > 0) {
             std::string title = brief(name);
-            unsigned session = MusicApi::sessionVersion();
+            auto session = MusicApi::sessionId();
             Notices::offer(
                     Notices::Kind::Info,
                     title.empty() ? std::string("已取消喜欢") : "已取消喜欢《" + title + "》", "撤销", {},
                     [song, session] {
-                        if (session == MusicApi::sessionVersion() && Account::signedIn()) {
+                        if (session == MusicApi::sessionId() && Account::signedIn()) {
                             like(song, true);
                             Notices::add(Notices::Kind::Done, "已恢复喜欢", 2000);
                         }

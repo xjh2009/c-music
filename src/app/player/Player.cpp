@@ -3,12 +3,16 @@
 #include "app/music/PlaybackSource.h"
 #include "app/player/AudioOutput.h"
 #include "app/player/HttpStream.h"
+#include "app/player/MediaControls.h"
 #include "app/player/MediaSession.h"
 #include "app/music/Account.h"
+#include "app/music/Library.h"
 #include "app/music/SongJson.h"
 #include "app/system/Config.h"
 #include "app/system/Store.h"
 #include "app/system/Notices.h"
+
+#include <core/audio/automix.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -19,6 +23,7 @@
 #include <numeric>
 #include <random>
 #include <string_view>
+#include <unordered_set>
 
 namespace Player {
 
@@ -31,7 +36,9 @@ namespace Player {
                                                           "Hi-Res", "高清臻音", "沉浸环绕声", "超清母带"};
         const char* const LEVEL_KEYS[QUALITY_COUNT] = {"standard", "higher",   "exhigh", "lossless",
                                                        "hires",    "jyeffect", "sky",    "jymaster"};
-        const char* const MODE_NAMES[MODE_COUNT] = {"顺序播放", "列表循环", "单曲循环", "随机播放"};
+        const char* const MODE_NAMES[MODE_COUNT] = {"顺序播放", "列表循环", "单曲循环",
+                                                    "随机播放", "心动模式", "漫游模式"};
+        const char* const TASTE_KEYS[TASTE_COUNT] = {"DEFAULT", "FAMILIAR", "EXPLORE"};
 
         std::vector<MusicSearch::Song> list;
         std::vector<size_t> shuffled;
@@ -42,10 +49,32 @@ namespace Player {
         float volumeLevel = 0.8f;
         bool mute = false;
         bool fadeEnabled = false;
+        double playbackSpeed = 1.0;
+        bool unblockEnabled = true;
         bool balanceEnabled = false;
         std::string outputName;
         Mode playMode = Mode::Loop;
         Quality preferred = Quality::Exhigh;
+
+        struct QualityState {
+            enum class Status { Idle, Loading, Ready, Failed };
+            static constexpr int delays[] = {3, 15, 60};
+
+            std::int64_t song = 0;
+            MusicSearch::QualityLimits limits;
+            unsigned serial = 0;
+            Status status = Status::Idle;
+            std::chrono::steady_clock::time_point retryAt;
+            size_t failures = 0;
+
+            void reset() {
+                unsigned next = serial + 1;
+                *this = {};
+                serial = next;
+            }
+        };
+
+        QualityState access;
         std::string delivered;
         bool trialClip = false;
         std::string likeLabel;
@@ -59,7 +88,7 @@ namespace Player {
             std::int64_t id = 0;
             Quality quality = Quality::Standard;
             PlaybackSource::Mode source = PlaybackSource::Mode::Auto;
-            unsigned account = 0;
+            std::uint64_t account = 0;
             Clock::time_point created{};
             std::shared_ptr<MediaSession> media;
             std::optional<PlayUrlInfo> info;
@@ -69,6 +98,8 @@ namespace Player {
         bool suspended = false;
         bool autoplay = true;
         double pendingSeek = -1.0;
+        std::uint64_t seekSerial = 0;
+        double seekValue = 0.0;
         double resumeAt = 0.0;
         std::int64_t heardId = 0;
         bool heardLocal = false;
@@ -81,10 +112,56 @@ namespace Player {
         constexpr const char* QUEUE_STORE = "Queue";
         constexpr size_t QUEUE_LIMIT = 2000;
         constexpr double SAVE_SECONDS = 15.0;
+        constexpr double ARM_SECONDS = 0.7;
+        constexpr double RETRY_SECONDS = 8.0;
+        constexpr size_t ROAM_AHEAD = 2;
+        std::vector<MusicSearch::Song> parked;
+        size_t parkedAt = 0;
+        bool parkedKept = false;
+        Mode baseMode = Mode::Loop;
+        Taste roamTaste = Taste::Default;
+        bool engaged = false;
+        bool armed = false;
+        bool fresh = false;
+        bool fetching = false;
+        bool chasing = false;
+        int sourceTicket = 0;
+        std::chrono::steady_clock::time_point armAt = std::chrono::steady_clock::now();
+        std::chrono::steady_clock::time_point retryAt = std::chrono::steady_clock::now();
+
+        struct Blend {
+            enum class Stage { Idle, Planning, Planned, Armed, Off };
+
+            Stage stage = Stage::Idle;
+            int owner = -1;
+            std::uint64_t account = 0;
+            unsigned serial = 0;
+            std::int64_t toId = 0;
+            b_music_base_ncm::audio::MixPlan plan;
+            PlayUrlInfo info;
+            std::shared_ptr<MediaSession> next;
+        };
+
+        struct BlendMaterial {
+            std::vector<b_music_base_ncm::SongFeature> features;
+            std::vector<PlayUrlInfo> urls;
+        };
+
+        constexpr double BLEND_LEAD_MS = 75000.0;
+        constexpr double BLEND_MARGIN_MS = 400.0;
+        constexpr double BLEND_CUT_MS = 30.0;
+        Blend blend;
+        std::shared_ptr<MediaSession> fading;
+        bool automixEnabled = false;
+        bool official = false;
+
+        bool special(Mode value) {
+            return value == Mode::Heart || value == Mode::Roam;
+        }
 
         double currentPosition() {
             if (session) {
-                return session->position();
+                return std::max(0.0, session->position() - AudioOutput::lag());
             }
             if (pendingSeek > 0.0) {
                 return pendingSeek;
@@ -143,11 +220,31 @@ namespace Player {
             AudioOutput::setVolume(mute ? 0.0f : volumeLevel * volumeLevel);
         }
 
+        void dropBlend(bool audio) {
+            if (audio) {
+                AudioOutput::unblend();
+            }
+            if (blend.next) {
+                MediaSession::retire(std::move(blend.next));
+                blend.next.reset();
+            }
+            if (fading) {
+                MediaSession::retire(std::move(fading));
+                fading.reset();
+            }
+            if (blend.stage == Blend::Stage::Armed) {
+                blend.stage = Blend::Stage::Planned;
+            }
+        }
+
         void release() {
+            if (session) {
+                AudioOutput::detach(session.get());
+            }
+            dropBlend(!session);
             if (!session) {
                 return;
             }
-            AudioOutput::detach(session.get());
             MediaSession::retire(std::move(session));
             session.reset();
         }
@@ -200,13 +297,92 @@ namespace Player {
             }
         }
 
-        std::string levelName(const std::string& key) {
+        std::optional<Quality> qualityOf(std::string_view key) {
             for (int i = 0; i < QUALITY_COUNT; i++) {
                 if (key == LEVEL_KEYS[i]) {
-                    return QUALITY_NAMES[i];
+                    return (Quality) i;
                 }
             }
-            return std::string();
+            return std::nullopt;
+        }
+
+        bool allowed(Quality value, std::string_view level) {
+            if (level == "none") {
+                return false;
+            }
+            auto maximum = qualityOf(level);
+            return !maximum || value <= *maximum;
+        }
+
+        std::string levelName(const std::string& key) {
+            auto value = qualityOf(key);
+            return value ? qualityName(*value) : "";
+        }
+
+        const MusicSearch::QualityLimits* qualitySource() {
+            const auto* song = current();
+            if (!song || !song->file.empty() || song->id <= 0 || Account::restoring()) {
+                return nullptr;
+            }
+            auto sessionId = MusicApi::sessionId();
+            if (song->id == access.song && access.limits.session == sessionId) {
+                return &access.limits;
+            }
+            return song->limits.session == sessionId ? &song->limits : nullptr;
+        }
+
+        void refreshQuality(bool opening = false) {
+            using Status = QualityState::Status;
+            const auto* song = current();
+            if (!song || song->id <= 0 || !song->file.empty() || Account::restoring() || !MusicApi::ready()) {
+                if (access.song) {
+                    access.reset();
+                }
+                return;
+            }
+            const auto id = song->id;
+            const auto sessionId = MusicApi::sessionId();
+            if (access.song != id || access.limits.session != sessionId) {
+                access.reset();
+                access.song = id;
+                access.limits.session = sessionId;
+                if (song->limits.session == sessionId && !song->limits.play.empty()) {
+                    access.limits = song->limits;
+                    access.status = Status::Ready;
+                }
+            }
+            if (access.status == Status::Ready || access.status == Status::Loading) {
+                return;
+            }
+            constexpr size_t retries = std::size(QualityState::delays);
+            if (access.status == Status::Failed &&
+                (std::chrono::steady_clock::now() < access.retryAt || (!opening && access.failures > retries))) {
+                return;
+            }
+            access.status = Status::Loading;
+            unsigned serial = ++access.serial;
+            MusicApi::request<b_music_base_ncm::MusicDetail>(
+                    [id](MusicApi::Client& client) { return client.get_song_detail(id); },
+                    [id, sessionId, serial](MusicApi::Result<b_music_base_ncm::MusicDetail> result) {
+                        const auto* track = current();
+                        if (serial != access.serial) {
+                            return;
+                        }
+                        if (Account::restoring() || sessionId != MusicApi::sessionId() || !track || track->id != id ||
+                            !track->file.empty()) {
+                            access.reset();
+                            return;
+                        }
+                        if (!result || !result->is_success || result->song_id != id) {
+                            access.status = Status::Failed;
+                            int delay = QualityState::delays[std::min(access.failures++, retries - 1)];
+                            access.retryAt = std::chrono::steady_clock::now() + std::chrono::seconds(delay);
+                            return;
+                        }
+                        access.status = Status::Ready;
+                        access.limits = {sessionId, result->play_level};
+                        list[at].limits = access.limits;
+                    });
         }
 
         void report(const char* end) {
@@ -251,20 +427,50 @@ namespace Player {
 
         void load(size_t index, double startAt, bool play);
 
-        size_t adjacent(int step) {
+        std::optional<size_t> upcoming() {
             size_t count = list.size();
+            if (count < 2 || at >= count || playMode == Mode::Single) {
+                return std::nullopt;
+            }
+            if ((playMode == Mode::Roam && engaged) || playMode == Mode::Order) {
+                if (at + 1 >= count) {
+                    return std::nullopt;
+                }
+            }
             if (playMode == Mode::Shuffle && shuffled.size() == count) {
                 size_t place = (size_t) (std::find(shuffled.begin(), shuffled.end(), at) - shuffled.begin());
-                place = place >= count ? 0 : place;
-                return shuffled[(place + count + (size_t) (step % (int) count + (int) count)) % count];
+                return place < count ? std::optional<size_t>(shuffled[(place + 1) % count]) : std::nullopt;
             }
-            return (at + count + (size_t) (step % (int) count + (int) count)) % count;
+            return (at + 1) % count;
         }
 
         void advance(int step) {
-            if (!list.empty()) {
-                load(adjacent(step), 0.0, true);
+            if (list.empty()) {
+                return;
             }
+            size_t count = list.size();
+            if (playMode == Mode::Roam && engaged) {
+                if (step > 0 && at + 1 >= count) {
+                    chasing = true;
+                    retryAt = std::chrono::steady_clock::now();
+                    return;
+                }
+                if (step < 0 && at == 0) {
+                    if (session) {
+                        session->seek(0.0);
+                    }
+                    return;
+                }
+            }
+            size_t target = 0;
+            if (playMode == Mode::Shuffle && shuffled.size() == count) {
+                size_t place = (size_t) (std::find(shuffled.begin(), shuffled.end(), at) - shuffled.begin());
+                place = place >= count ? 0 : place;
+                target = shuffled[(place + count + (size_t) (step % (int) count + (int) count)) % count];
+            } else {
+                target = (at + count + (size_t) (step % (int) count + (int) count)) % count;
+            }
+            load(target, 0.0, true);
         }
 
         void clearPreload() {
@@ -275,16 +481,18 @@ namespace Player {
 
         bool usablePreload(std::int64_t id, PlaybackSource::Mode source) {
             return preload.id == id && id > 0 && preload.quality == preferred && preload.source == source &&
-                    preload.account == MusicApi::sessionVersion() &&
+                    preload.account == MusicApi::sessionId() &&
                     Clock::now() - preload.created <= std::chrono::seconds(90);
         }
 
         std::shared_ptr<MediaSession> remoteMedia(const PlayUrlInfo& info, double start, bool warm = false) {
             return std::make_shared<MediaSession>(info.url, info.size, AudioOutput::sampleRate(), false, start,
-                    info.source == "gdstudio" ? "https://music.163.com/" : "", warm);
+                    warm ? MediaSession::Purpose::Preload : MediaSession::Purpose::Playback,
+                    info.source == "gdstudio" ? "https://music.163.com/" : "");
         }
 
         void playResolved(const PlayUrlInfo& info, std::shared_ptr<MediaSession> media) {
+            official = info.source == "ncm";
             fromGdStudio = info.source == "gdstudio";
             session = std::move(media);
             bool running = autoplay && !suspended;
@@ -293,18 +501,23 @@ namespace Player {
                 AudioOutput::attach(session);
             }
             status = running ? State::Playing : State::Paused;
-            delivered = levelName(info.level);
+            delivered = fromGdStudio ? "GD Studio" : levelName(info.level);
             trialClip = info.free_trial;
             if (trialClip) {
                 Notices::add(Notices::Kind::Info, "这首歌目前只能试听片段", 3000);
             }
         }
 
+        PlaybackSource::Mode selectedSource() {
+            return unblockEnabled ? PlaybackSource::mode() : PlaybackSource::Mode::Official;
+        }
+
         void queuePreload() {
-            const auto mode = PlaybackSource::mode();
-            const bool hasNext = list.size() > 1 && playMode != Mode::Single &&
-                    (playMode != Mode::Order || at + 1 < list.size());
-            const auto* next = hasNext ? &list[adjacent(1)] : nullptr;
+            const auto mode = selectedSource();
+            const auto target = upcoming();
+            const bool mixing = blend.stage == Blend::Stage::Planning || blend.stage == Blend::Stage::Planned ||
+                    blend.stage == Blend::Stage::Armed;
+            const auto* next = target && !mixing ? &list[*target] : nullptr;
             auto id = next != nullptr && next->file.empty() ? next->id : 0;
             if (usablePreload(id, mode)) {
                 return;
@@ -321,7 +534,7 @@ namespace Player {
             }
             const auto quality = preferred;
             const unsigned serial = ++preloadTicket;
-            preload = {id, quality, mode, MusicApi::sessionVersion(), Clock::now(), {}, {}};
+            preload = {id, quality, mode, MusicApi::sessionId(), Clock::now(), {}, {}};
             MusicApi::request<PlayUrlInfo>(
                     [id, quality, mode](MusicApi::Client& client) {
                         return PlaybackSource::resolve(client, id, (AudioLevel) quality, mode);
@@ -336,7 +549,9 @@ namespace Player {
         }
 
         void skip(const std::string& message) {
-            Notices::add(Notices::Kind::Failed, message, 3000);
+            if (failures == 0) {
+                Notices::add(Notices::Kind::Failed, message, 3000);
+            }
             release();
             failures++;
             if (!autoplay || suspended || failures >= (int) list.size()) {
@@ -433,13 +648,14 @@ namespace Player {
             status = State::Loading;
             delivered.clear();
             trialClip = false;
+            official = false;
             likeLabel.clear();
             autoplay = play;
             pendingSeek = -1.0;
             confirming = true;
             retryingSource = false;
             fromGdStudio = false;
-            sourceMode = PlaybackSource::mode();
+            sourceMode = selectedSource();
             std::int64_t id = list[at].id;
             if (!list[at].file.empty()) {
                 clearPreload();
@@ -466,17 +682,207 @@ namespace Player {
             data["volume"] = volumeLevel;
             data["muted"] = mute;
             data["fade"] = fadeEnabled;
+            data["playbackSpeed"] = playbackSpeed;
+            data["unblock"] = unblockEnabled;
+            data["automix"] = automixEnabled;
             data["volumeBalance"] = balanceEnabled;
             data["outputDevice"] = outputName;
             data["playMode"] = (int) playMode;
+            data["playModeBase"] = (int) baseMode;
+            data["roamTaste"] = (int) roamTaste;
             data["quality"] = (int) preferred;
             Config::save();
+        }
+
+        void restore() {
+            if (!parkedKept) {
+                return;
+            }
+            parkedKept = false;
+            std::vector<MusicSearch::Song> old = std::move(parked);
+            parked.clear();
+            if (old.empty()) {
+                return;
+            }
+            size_t where = std::min(parkedAt, old.size() - 1);
+            if (at < list.size()) {
+                MusicSearch::Song playing = list[at];
+                bool found = false;
+                for (size_t i = 0; i < old.size(); i++) {
+                    if (old[i].id == playing.id && old[i].file == playing.file) {
+                        where = i;
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found) {
+                    where = std::min(parkedAt + 1, old.size());
+                    old.insert(old.begin() + (std::ptrdiff_t) where, std::move(playing));
+                }
+            } else {
+                status = State::Paused;
+                resumeAt = 0.0;
+            }
+            list = std::move(old);
+            at = where;
+            reshuffle();
+            saveQueue();
+        }
+
+        void leave(bool keepQueue) {
+            ++sourceTicket;
+            fetching = false;
+            chasing = false;
+            armed = false;
+            fresh = false;
+            if (keepQueue && engaged) {
+                restore();
+            }
+            parked.clear();
+            parkedKept = false;
+            engaged = false;
+        }
+
+        void fallBack(const std::string& message) {
+            Mode back = baseMode;
+            leave(false);
+            playMode = back;
+            persist();
+            Notices::add(Notices::Kind::Failed, message, 3000);
+        }
+
+        bool queued(std::int64_t id) {
+            for (const MusicSearch::Song& song : list) {
+                if (song.id == id) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        void adopt(MusicApi::Result<std::vector<b_music_base_ncm::MusicDetail>> result) {
+            std::vector<MusicSearch::Song> songs;
+            bool first = !engaged;
+            bool keep = first && !fresh && at < list.size();
+            std::int64_t playing = keep ? list[at].id : 0;
+            if (result) {
+                for (const b_music_base_ncm::MusicDetail& detail : *result) {
+                    MusicSearch::Song song = MusicSearch::songFrom(detail);
+                    if (song.id <= 0 || (first ? song.id == playing : queued(song.id))) {
+                        continue;
+                    }
+                    songs.push_back(std::move(song));
+                }
+            }
+            if (songs.empty()) {
+                if (first) {
+                    fallBack(playMode == Mode::Heart ? "心动模式开启失败" : "漫游模式开启失败");
+                    return;
+                }
+                retryAt = std::chrono::steady_clock::now() +
+                        std::chrono::milliseconds((long long) (RETRY_SECONDS * 1000.0));
+                return;
+            }
+            if (first) {
+                if (!parkedKept) {
+                    parked = list;
+                    parkedAt = at;
+                    parkedKept = true;
+                }
+                std::vector<MusicSearch::Song> next;
+                if (keep) {
+                    next.push_back(list[at]);
+                }
+                next.insert(next.end(), songs.begin(), songs.end());
+                list = std::move(next);
+                at = 0;
+                engaged = true;
+                fresh = false;
+                failures = 0;
+                reshuffle();
+                Notices::add(Notices::Kind::Info, playMode == Mode::Heart ? "已开启心动模式" : "已开启漫游模式", 2500);
+                if (keep) {
+                    saveQueue();
+                } else {
+                    load(0, 0.0, true);
+                }
+                return;
+            }
+            list.insert(list.end(), songs.begin(), songs.end());
+            reshuffle();
+            if (chasing) {
+                chasing = false;
+                load(at + 1, 0.0, status != State::Paused);
+            } else {
+                saveQueue();
+            }
+        }
+
+        void source() {
+            if (fetching) {
+                return;
+            }
+            int serial = ++sourceTicket;
+            auto done = [serial](MusicApi::Result<std::vector<b_music_base_ncm::MusicDetail>> result) {
+                if (serial != sourceTicket) {
+                    return;
+                }
+                fetching = false;
+                adopt(std::move(result));
+            };
+            if (playMode == Mode::Heart) {
+                std::int64_t liked = Library::liked();
+                std::int64_t seed = at < list.size() && list[at].id > 0 ? list[at].id : Library::sample();
+                if (liked <= 0 || seed <= 0) {
+                    fallBack("还没有喜欢的歌曲，无法开启心动模式");
+                    return;
+                }
+                fetching = true;
+                MusicApi::request<std::vector<b_music_base_ncm::MusicDetail>>(
+                        [liked, seed](MusicApi::Client& client) { return client.get_intelligence_songs(liked, seed); },
+                        done);
+                return;
+            }
+            fetching = true;
+            std::string key = TASTE_KEYS[(int) roamTaste];
+            MusicApi::request<std::vector<b_music_base_ncm::MusicDetail>>(
+                    [key](MusicApi::Client& client) { return client.get_personal_fm(key); }, done);
+        }
+
+        void tend() {
+            if (!special(playMode)) {
+                return;
+            }
+            std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+            if (armed && now >= armAt) {
+                if (Account::restoring()) {
+                    return;
+                }
+                armed = false;
+                if (!Account::signedIn()) {
+                    fallBack("登录后才能使用这个播放模式");
+                    return;
+                }
+                source();
+                return;
+            }
+            if (playMode == Mode::Roam && engaged && !fetching && Account::signedIn() &&
+                at + ROAM_AHEAD >= list.size() && now >= retryAt) {
+                source();
+            }
         }
 
         void finished() {
             listen();
             report("playend");
             heardAt = 0.0;
+            if (playMode == Mode::Roam && engaged && at + 1 >= list.size()) {
+                chasing = true;
+                retryAt = std::chrono::steady_clock::now();
+                status = State::Loading;
+                autoplay = true;
+                return;
+            }
             switch (playMode) {
                 case Mode::Single: session->seek(0.0); break;
                 case Mode::Order:
@@ -491,6 +897,219 @@ namespace Player {
                 default: advance(1); break;
             }
         }
+
+        AudioOutput::Shape shapeOf(const b_music_base_ncm::audio::MixTrack& track, bool lead) {
+            using b_music_base_ncm::audio::MixFilter;
+            AudioOutput::Shape shape;
+            shape.volume = {track.volume_times_ms, track.volume_values};
+            if (lead && shape.volume.times.empty() && track.fade_start_ms >= 0.0) {
+                shape.volume = {{track.fade_start_ms, track.fade_start_ms + BLEND_CUT_MS}, {1.0, 0.0}};
+            }
+            if (track.filter != MixFilter::None && !track.filter_times_ms.empty()) {
+                shape.filter = track.filter == MixFilter::HighPass ? AudioOutput::Filter::HighPass
+                                                                   : AudioOutput::Filter::LowPass;
+                shape.cutoff = {track.filter_times_ms, track.filter_values_hz};
+            }
+            shape.tempo = {track.tempo_times_ms, track.tempo_values};
+            return shape;
+        }
+
+        void planBlend(size_t target) {
+            const MusicSearch::Song& from = list[at];
+            const MusicSearch::Song& to = list[target];
+            std::int64_t fromId = from.id;
+            std::int64_t toId = to.id;
+            double fromLength = from.durationMs > 0 ? (double) from.durationMs : session->duration() * 1000.0;
+            double toLength = (double) to.durationMs;
+            Quality quality = preferred;
+            unsigned serial = ++blend.serial;
+            blend.stage = Blend::Stage::Planning;
+            blend.toId = toId;
+            MusicApi::request<BlendMaterial>(
+                    [fromId, toId, quality](MusicApi::Client& client) -> MusicApi::Result<BlendMaterial> {
+                        std::int64_t pair[] = {fromId, toId};
+                        auto features = client.get_song_features(pair);
+                        if (!features) {
+                            return features.error();
+                        }
+                        std::int64_t ids[] = {toId};
+                        auto urls = client.get_songs_play_url(ids, (AudioLevel) quality,
+                                                              quality <= Quality::Exhigh ? "mp3" : "flac");
+                        if (!urls) {
+                            return urls.error();
+                        }
+                        return BlendMaterial{std::move(*features), std::move(*urls)};
+                    },
+                    [serial, fromId, toId, fromLength, toLength](MusicApi::Result<BlendMaterial> result) {
+                        if (serial != blend.serial || blend.stage != Blend::Stage::Planning) {
+                            return;
+                        }
+                        blend.stage = Blend::Stage::Off;
+                        if (!result || result->urls.empty() || fromLength <= 0.0 || toLength <= 0.0) {
+                            return;
+                        }
+                        const PlayUrlInfo& info = result->urls.front();
+                        if (info.url.empty() || info.free_trial || info.source != "ncm") {
+                            return;
+                        }
+                        const b_music_base_ncm::SongFeature* left = nullptr;
+                        const b_music_base_ncm::SongFeature* right = nullptr;
+                        for (const b_music_base_ncm::SongFeature& feature : result->features) {
+                            if (feature.song_id == fromId) {
+                                left = &feature;
+                            }
+                            if (feature.song_id == toId) {
+                                right = &feature;
+                            }
+                        }
+                        if (left == nullptr || right == nullptr) {
+                            return;
+                        }
+                        b_music_base_ncm::SongFeature a = *left;
+                        b_music_base_ncm::SongFeature b = *right;
+                        a.length_ms = fromLength;
+                        b.length_ms = toLength;
+                        b_music_base_ncm::audio::MixPlan plan = b_music_base_ncm::audio::plan_automix(a, b);
+                        if (plan.strategy == b_music_base_ncm::audio::MixStrategy::None || plan.to_start_ms < 0.0 ||
+                            plan.switch_ms < 0.0) {
+                            return;
+                        }
+                        blend.plan = std::move(plan);
+                        blend.info = info;
+                        blend.stage = Blend::Stage::Planned;
+                    });
+        }
+
+        void armBlend() {
+            double start = std::max(0.0, blend.plan.to.mix_start_ms) / 1000.0;
+            blend.next = std::make_shared<MediaSession>(blend.info.url, blend.info.size, AudioOutput::sampleRate(),
+                                                        false, start);
+            AudioOutput::blend(blend.next, blend.plan.to_start_ms, shapeOf(blend.plan.from, true),
+                               shapeOf(blend.plan.to, false));
+            blend.stage = Blend::Stage::Armed;
+        }
+
+        void handoverBlend(size_t target) {
+            listen();
+            report("playend");
+            AudioOutput::handover();
+            if (fading) {
+                MediaSession::retire(std::move(fading));
+            }
+            fading = std::move(session);
+            session = std::move(blend.next);
+            blend.next.reset();
+            at = target;
+            resumeAt = 0.0;
+            heardId = list[at].id;
+            heardLocal = false;
+            heard = 0.0;
+            heardAt = session->position();
+            session->setPaused(fading->paused());
+            announced = false;
+            int serial = ++ticket;
+            delivered = levelName(blend.info.level);
+            trialClip = false;
+            official = true;
+            retryingSource = false;
+            fromGdStudio = false;
+            sourceMode = selectedSource();
+            likeLabel.clear();
+            pendingSeek = -1.0;
+            confirming = true;
+            blend.owner = ticket;
+            blend.stage = Blend::Stage::Idle;
+            blend.toId = 0;
+            ++blend.serial;
+            countLikes(serial, heardId);
+            saveQueue();
+        }
+
+        void tendBlend() {
+            if (fading && AudioOutput::faded()) {
+                MediaSession::retire(std::move(fading));
+                fading.reset();
+            }
+            if (blend.owner != ticket || blend.account != MusicApi::sessionId()) {
+                if (blend.next) {
+                    dropBlend(true);
+                }
+                blend.owner = ticket;
+                blend.account = MusicApi::sessionId();
+                blend.stage = Blend::Stage::Idle;
+                blend.toId = 0;
+                ++blend.serial;
+            }
+            if (!session || suspended || at >= list.size()) {
+                return;
+            }
+            auto mode = selectedSource();
+            if (!automixEnabled || (mode != PlaybackSource::Mode::Auto && mode != PlaybackSource::Mode::Official)) {
+                if (blend.stage == Blend::Stage::Armed) {
+                    dropBlend(true);
+                }
+                ++blend.serial;
+                blend.stage = Blend::Stage::Idle;
+                return;
+            }
+            std::optional<size_t> target = upcoming();
+            std::int64_t nextId = target && list[*target].file.empty() ? list[*target].id : 0;
+            double now = session->position() * 1000.0;
+            switch (blend.stage) {
+                case Blend::Stage::Idle: {
+                    const MusicSearch::Song& song = list[at];
+                    double length = song.durationMs > 0 ? (double) song.durationMs : session->duration() * 1000.0;
+                    if (status != State::Playing || !official || trialClip || song.id <= 0 || !song.file.empty() ||
+                        nextId <= 0 || nextId == song.id || length <= 0.0 || length - now > BLEND_LEAD_MS ||
+                        !session->opened()) {
+                        return;
+                    }
+                    planBlend(*target);
+                    return;
+                }
+                case Blend::Stage::Planning:
+                    if (nextId != blend.toId) {
+                        ++blend.serial;
+                        blend.stage = Blend::Stage::Idle;
+                    }
+                    return;
+                case Blend::Stage::Planned:
+                    if (nextId != blend.toId) {
+                        blend.stage = Blend::Stage::Idle;
+                        return;
+                    }
+                    if (status != State::Playing || fading || now < blend.plan.prepare_ms ||
+                        now >= blend.plan.to_start_ms - BLEND_MARGIN_MS) {
+                        return;
+                    }
+                    armBlend();
+                    return;
+                case Blend::Stage::Armed: {
+                    if (nextId != blend.toId || blend.next->failed()) {
+                        bool moved = nextId != blend.toId;
+                        dropBlend(true);
+                        blend.stage = moved ? Blend::Stage::Idle : Blend::Stage::Off;
+                        return;
+                    }
+                    bool live = AudioOutput::blending();
+                    if (live && (now >= blend.plan.switch_ms || session->ended())) {
+                        handoverBlend(*target);
+                        return;
+                    }
+                    if (!live && session->ended()) {
+                        dropBlend(true);
+                        blend.stage = Blend::Stage::Off;
+                    }
+                    return;
+                }
+                case Blend::Stage::Off:
+                    if (nextId != blend.toId) {
+                        blend.stage = Blend::Stage::Idle;
+                    }
+                    return;
+                default: return;
+            }
+        }
     }
 
     void start() {
@@ -498,22 +1117,37 @@ namespace Player {
         volumeLevel = std::clamp(data.value("volume", 0.8f), 0.0f, 1.0f);
         mute = data.value("muted", false);
         fadeEnabled = data.value("fade", false);
+        playbackSpeed = std::clamp(data.value("playbackSpeed", 1.0), 0.5, 2.0);
+        unblockEnabled = data.value("unblock", true);
+        automixEnabled = data.value("automix", false);
         balanceEnabled = data.value("volumeBalance", false);
         outputName = data.value("outputDevice", std::string());
         playMode = (Mode) std::clamp(data.value("playMode", (int) Mode::Loop), 0, MODE_COUNT - 1);
+        baseMode = (Mode) std::clamp(data.value("playModeBase", (int) Mode::Loop), 0, (int) Mode::Shuffle);
+        roamTaste = (Taste) std::clamp(data.value("roamTaste", 0), 0, TASTE_COUNT - 1);
         preferred = (Quality) std::clamp(data.value("quality", (int) Quality::Exhigh), 0, QUALITY_COUNT - 1);
         HttpStream::purge();
         AudioOutput::setFade(fadeEnabled);
+        AudioOutput::setSpeed(playbackSpeed);
         AudioOutput::setBalance(balanceEnabled);
         AudioOutput::setDevice(outputName);
         applyVolume();
         restoreQueue();
+        if (special(playMode)) {
+            if (list.empty()) {
+                playMode = baseMode;
+            } else {
+                engaged = true;
+            }
+        }
     }
 
     void poll() {
+        MediaControls::poll();
+        refreshQuality();
         MediaSession::reap(false);
         AudioOutput::revive();
-        queuePreload();
+        tend();
         if (!session) {
             return;
         }
@@ -536,6 +1170,8 @@ namespace Player {
             failures = 0;
         }
         listen();
+        tendBlend();
+        queuePreload();
         if (status == State::Playing && session->ended()) {
             finished();
         }
@@ -546,6 +1182,7 @@ namespace Player {
     }
 
     void stop() {
+        access.reset();
         listen();
         report("ui");
         saveQueue();
@@ -561,11 +1198,39 @@ namespace Player {
         if (songs.empty() || index >= songs.size()) {
             return;
         }
+        if (special(playMode)) {
+            Mode back = baseMode;
+            leave(false);
+            playMode = back;
+            persist();
+        }
         list = songs;
         at = index;
         failures = 0;
         reshuffle();
         load(index, 0.0, true);
+    }
+
+    void replaceQueue(const std::vector<MusicSearch::Song>& songs, size_t index, bool start) {
+        if (songs.empty() || index >= songs.size()) {
+            return;
+        }
+        if (special(playMode)) {
+            Mode back = baseMode;
+            leave(false);
+            playMode = back;
+            persist();
+        }
+        bool same = at < list.size() && songs[index].id > 0 && list[at].id == songs[index].id;
+        list = songs;
+        at = index;
+        failures = 0;
+        reshuffle();
+        if (same) {
+            saveQueue();
+            return;
+        }
+        load(index, 0.0, start);
     }
 
     void jump(size_t index) {
@@ -582,9 +1247,40 @@ namespace Player {
             play(songs, 0);
             return;
         }
+        auto keyOf = [](const MusicSearch::Song& song) {
+            if (song.id > 0) {
+                return "i" + std::to_string(song.id) + "|" + song.file;
+            }
+            return song.file.empty() ? std::string() : "f|" + song.file;
+        };
+        std::string playing = keyOf(list[at]);
+        std::unordered_set<std::string> keys;
+        std::vector<MusicSearch::Song> adding;
+        for (const MusicSearch::Song& song : songs) {
+            std::string key = keyOf(song);
+            if (key.empty()) {
+                adding.push_back(song);
+            } else if (key != playing && keys.insert(key).second) {
+                adding.push_back(song);
+            }
+        }
+        for (size_t i = list.size(); i-- > 0;) {
+            if (i == at || keys.count(keyOf(list[i])) == 0) {
+                continue;
+            }
+            list.erase(list.begin() + (std::ptrdiff_t) i);
+            if (i < at) {
+                at--;
+            }
+            dropOrder(i);
+        }
+        if (adding.empty()) {
+            saveQueue();
+            return;
+        }
         size_t where = std::min(at + 1, list.size());
-        list.insert(list.begin() + (std::ptrdiff_t) where, songs.begin(), songs.end());
-        spliceOrder(where, songs.size());
+        list.insert(list.begin() + (std::ptrdiff_t) where, adding.begin(), adding.end());
+        spliceOrder(where, adding.size());
         saveQueue();
     }
 
@@ -638,8 +1334,15 @@ namespace Player {
     }
 
     void clear() {
+        access.reset();
         listen();
         report("ui");
+        if (special(playMode)) {
+            Mode back = baseMode;
+            leave(false);
+            playMode = back;
+            persist();
+        }
         ++ticket;
         release();
         list.clear();
@@ -704,7 +1407,10 @@ namespace Player {
     }
 
     void seek(double seconds) {
+        seekSerial++;
+        seekValue = std::max(0.0, seconds);
         if (session) {
+            dropBlend(true);
             session->seek(std::max(0.0, seconds));
         } else if (status == State::Loading) {
             pendingSeek = std::max(0.0, seconds);
@@ -721,6 +1427,7 @@ namespace Player {
         if (session) {
             session->setPaused(true);
             AudioOutput::detach(session.get());
+            dropBlend(false);
         }
         if (status == State::Playing) {
             status = State::Paused;
@@ -742,8 +1449,16 @@ namespace Player {
         return status == State::Playing || (status == State::Loading && autoplay);
     }
 
+    std::uint64_t seeks() {
+        return seekSerial;
+    }
+
+    double seekedTo() {
+        return seekValue;
+    }
+
     bool waiting() {
-        return status == State::Loading || (status == State::Playing && session && session->buffering());
+        return status == State::Loading || chasing || (status == State::Playing && session && session->buffering());
     }
 
     const MusicSearch::Song* current() {
@@ -825,6 +1540,34 @@ namespace Player {
         persist();
     }
 
+    bool automix() {
+        return automixEnabled;
+    }
+
+    void setAutomix(bool value) {
+        automixEnabled = value;
+        persist();
+    }
+
+    double speed() {
+        return playbackSpeed;
+    }
+
+    void setSpeed(double value) {
+        playbackSpeed = std::clamp(value, 0.5, 2.0);
+        AudioOutput::setSpeed(playbackSpeed);
+        persist();
+    }
+
+    bool unblock() {
+        return unblockEnabled;
+    }
+
+    void setUnblock(bool value) {
+        unblockEnabled = value;
+        persist();
+    }
+
     bool volumeBalance() {
         return balanceEnabled;
     }
@@ -861,11 +1604,94 @@ namespace Player {
     }
 
     void setMode(Mode value) {
+        if (value == playMode || (special(value) && !Account::signedIn())) {
+            return;
+        }
+        if (special(playMode)) {
+            leave(true);
+        } else {
+            baseMode = playMode;
+        }
         playMode = value;
+        if (special(playMode)) {
+            armed = true;
+            armAt = std::chrono::steady_clock::now() + std::chrono::milliseconds((long long) (ARM_SECONDS * 1000.0));
+        }
         if (playMode == Mode::Shuffle) {
             reshuffle();
         }
         persist();
+    }
+
+    Mode nextMode() {
+        Mode next = (Mode) (((int) playMode + 1) % MODE_COUNT);
+        return special(next) && !Account::signedIn() ? Mode::Order : next;
+    }
+
+    void roam() {
+        if (!Account::signedIn()) {
+            return;
+        }
+        if (playMode == Mode::Roam && !armed) {
+            if (status == State::Paused) {
+                resume();
+            }
+            return;
+        }
+        if (playMode != Mode::Roam) {
+            if (special(playMode)) {
+                leave(true);
+            } else {
+                baseMode = playMode;
+            }
+            playMode = Mode::Roam;
+            persist();
+        }
+        fresh = true;
+        armed = true;
+        armAt = std::chrono::steady_clock::now();
+    }
+
+    void dislike() {
+        if (playMode != Mode::Roam || !engaged || at >= list.size() || list[at].id <= 0) {
+            return;
+        }
+        std::int64_t id = list[at].id;
+        int seconds = (int) position();
+        MusicApi::request<bool>([id, seconds](MusicApi::Client& client) { return client.fm_trash(id, seconds); },
+                                [](MusicApi::Result<bool> result) {
+                                    if (!result || !*result) {
+                                        Notices::add(Notices::Kind::Failed, "没能记下不喜欢", 3000);
+                                    }
+                                });
+        if (at + 1 < list.size()) {
+            list.erase(list.begin() + (std::ptrdiff_t) at);
+            reshuffle();
+            load(at, 0.0, true);
+            return;
+        }
+        chasing = true;
+        retryAt = std::chrono::steady_clock::now();
+    }
+
+    Taste taste() {
+        return roamTaste;
+    }
+
+    void setTaste(Taste value) {
+        if (value == roamTaste) {
+            return;
+        }
+        roamTaste = value;
+        persist();
+        if (playMode == Mode::Roam && engaged && at < list.size()) {
+            list.resize(at + 1);
+            reshuffle();
+            ++sourceTicket;
+            fetching = false;
+            retryAt = std::chrono::steady_clock::now();
+            saveQueue();
+        }
     }
 
     const char* modeName(Mode value) {
@@ -874,6 +1700,31 @@ namespace Player {
 
     Quality quality() {
         return preferred;
+    }
+
+    void requestQuality() {
+        refreshQuality(true);
+    }
+
+    bool canPlayQuality(Quality value) {
+        const auto* source = qualitySource();
+        return !source || allowed(value, source->play);
+    }
+
+    bool canSetQuality(Quality value) {
+        Quality limit = Quality::Jymaster;
+        switch (Account::profile().membership) {
+            case Account::Membership::Free: limit = Quality::Exhigh; break;
+            case Account::Membership::Package: limit = Quality::Lossless; break;
+            case Account::Membership::Vip: limit = Quality::Jyeffect; break;
+            default: return true;
+        }
+        if (value <= limit) {
+            return true;
+        }
+        const auto* source = qualitySource();
+        auto granted = source ? qualityOf(source->play) : std::nullopt;
+        return granted && value <= *granted;
     }
 
     void setQuality(Quality value) {

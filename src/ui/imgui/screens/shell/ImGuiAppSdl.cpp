@@ -1,21 +1,28 @@
 #include "ui/imgui/screens/shell/ImGuiApp.h"
 #include "ui/imgui/screens/lyrics/LyricsPage.h"
-#include "ui/imgui/screens/player/PlayerShortcuts.h"
 #include "ui/imgui/screens/player/AndroidMediaControls.h"
+#include "ui/imgui/screens/lyrics/LyricFonts.h"
 #include "ui/imgui/screens/shell/Appearance.h"
 #include "ui/imgui/screens/shell/Covers.h"
+#include "ui/imgui/screens/shell/Hotkeys.h"
 #include "ui/imgui/screens/shell/Logo.h"
 #include "ui/imgui/screens/shell/SvgIcon.h"
+#include "ui/imgui/screens/player/MiniPlayer.h"
 #include "ui/imgui/screens/shell/MainWindow.h"
 #include "ui/imgui/screens/shell/Page.h"
 #include "ui/imgui/screens/shell/SdlWindow.h"
 #include "ui/imgui/screens/theme/ThemeAssets.h"
+#include "ui/imgui/screens/theme/ThemeCatalog.h"
 #include "ui/imgui/screens/theme/ThemeEffects.h"
 #include "ui/imgui/screens/theme/ThemeFonts.h"
+#include "ui/imgui/screens/theme/ThemeImport.h"
 #include "ui/imgui/screens/theme/ThemeRuntime.h"
 #include "ui/imgui/screens/theme/ThemeShaders.h"
 #include "ui/imgui/screens/theme/ThemeSounds.h"
 #include "ui/imgui/theme/ThemeStyle.h"
+#include "app/music/Checkin.h"
+#include "app/player/MediaControls.h"
+#include "app/music/Together.h"
 #include "app/system/AppInfo.h"
 #include "app/system/Config.h"
 #include "app/system/Json.h"
@@ -220,8 +227,11 @@ namespace ImGuiApp {
         ThemeShaders::startup();
         MainWindow::init();
         Services::start();
-        PlayerShortcuts::start();
+#if !defined(__ANDROID__)
+        MediaControls::start(nullptr);
+#endif
         window.imguiContext = ImGui::GetCurrentContext();
+        uint32_t iconAccent = 0;
         bool shown = false;
         auto lastInput = std::chrono::steady_clock::now();
         auto lastCompact = std::chrono::steady_clock::now();
@@ -229,8 +239,61 @@ namespace ImGuiApp {
         double frameMs = std::max(MIN_FRAME_MS, window.refreshMs());
         int framesSinceRefresh = 0;
 
+        bool miniShown = false;
+        bool fullFramed = false;
+        bool fullMaximized = false;
+        int fullX = 0;
+        int fullY = 0;
+        int fullW = 0;
+        int fullH = 0;
+        auto applyMini = [&]() {
+            int miniW = pixels(MiniPlayer::WIDTH, scale);
+            int miniH = pixels(MiniPlayer::height(), scale);
+            if (MiniPlayer::active()) {
+                if (!miniShown) {
+                    miniShown = true;
+                    if (Appearance::rememberWindow() && window.visible() && storeWindow(window, scale)) {
+                        Config::save();
+                    }
+                    fullMaximized = window.maximized();
+                    if (fullMaximized) {
+                        SDL_RestoreWindow(window.window);
+                    }
+                    SDL_GetWindowPosition(window.window, &fullX, &fullY);
+                    fullW = window.width;
+                    fullH = window.height;
+                    fullFramed = window.framed;
+                    window.framed = false;
+                    window.resizable = false;
+                    SDL_SetWindowBordered(window.window, false);
+                    SDL_SetWindowResizable(window.window, false);
+                    SDL_SetWindowAlwaysOnTop(window.window, true);
+                }
+                window.setMinimumSize(miniW, miniH);
+                window.resize(miniW, miniH);
+                return;
+            }
+            if (!miniShown) {
+                return;
+            }
+            miniShown = false;
+            SDL_SetWindowAlwaysOnTop(window.window, false);
+            window.resizable = true;
+            window.framed = fullFramed;
+            SDL_SetWindowResizable(window.window, true);
+            SDL_SetWindowBordered(window.window, fullFramed);
+            window.setMinimumSize(pixels(MainWindow::MIN_WIDTH, scale), pixels(MainWindow::MIN_HEIGHT, scale));
+            window.resize(std::max(fullW, pixels(MainWindow::MIN_WIDTH, scale)),
+                          std::max(fullH, pixels(MainWindow::MIN_HEIGHT, scale)));
+            SDL_SetWindowPosition(window.window, fullX, fullY);
+            if (fullMaximized) {
+                window.toggleMaximize();
+            }
+        };
+
         auto frame = [&]() {
             ThemeRuntime::commit();
+            LyricFonts::sync();
             ThemeFonts::sync();
             ThemeSounds::sync();
 #if defined(__ANDROID__)
@@ -241,8 +304,12 @@ namespace ImGuiApp {
                 float layoutW = window.width / scale;
                 float layoutH = window.height / scale;
                 scale = next;
-                window.setMinimumSize(pixels(MainWindow::MIN_WIDTH, scale), pixels(MainWindow::MIN_HEIGHT, scale));
-                if (!window.maximized()) {
+                if (MiniPlayer::active()) {
+                    MiniPlayer::refresh();
+                } else {
+                    window.setMinimumSize(pixels(MainWindow::MIN_WIDTH, scale), pixels(MainWindow::MIN_HEIGHT, scale));
+                }
+                if (!MiniPlayer::active() && !window.maximized()) {
                     window.resize(pixels(std::max(MainWindow::MIN_WIDTH, layoutW), scale),
                                   pixels(std::max(MainWindow::MIN_HEIGHT, layoutH), scale));
                 }
@@ -255,13 +322,15 @@ namespace ImGuiApp {
             window.makeCurrent();
             window.newFrame();
             ImGui::NewFrame();
-            PlayerShortcuts::frame();
             UiState::beginFrame();
             if (interacted()) {
                 lastInput = std::chrono::steady_clock::now();
             }
             Services::poll();
             ThemeAssets::poll();
+            ThemeImport::poll();
+            ThemeCatalog::poll();
+            Checkin::poll();
             Covers::poll();
             ThemeShaders::frame();
             ThemeEffects::frame();
@@ -290,11 +359,19 @@ namespace ImGuiApp {
             UiGL::Clear(UGL_COLOR_BUFFER_BIT);
             ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
             window.swap();
+            uint32_t accent = UiTheme::accent() | 0xFF000000u;
+            if (accent != iconAccent && (iconAccent == 0 || !NewUi::mouseDown)) {
+                iconAccent = accent;
+                window.setIcon(Logo::pixels(ICON_SIZE), ICON_SIZE);
+            }
             if (!shown) {
                 shown = true;
 #if !defined(__ANDROID__)
                 window.show(startMaximized);
 #endif
+            }
+            if (Hotkeys::takeWindowRequest()) {
+                MainWindow::minimizeRequested = true;
             }
             if (MainWindow::minimizeRequested) {
                 MainWindow::minimizeRequested = false;
@@ -309,7 +386,11 @@ namespace ImGuiApp {
                 window.close();
             }
 #if !defined(__ANDROID__)
-            if (Appearance::rememberWindow() && window.visible() && storeWindow(window, scale)) {
+            if (MiniPlayer::takeChange()) {
+                applyMini();
+            }
+            if (Appearance::rememberWindow() && window.visible() && !MiniPlayer::active() &&
+                storeWindow(window, scale)) {
                 Config::save();
             }
 #endif
@@ -317,7 +398,7 @@ namespace ImGuiApp {
         bool exiting = false;
         window.onClose = [&]() {
 #if !defined(__ANDROID__)
-            if (Appearance::rememberWindow() && window.visible()) {
+            if (Appearance::rememberWindow() && window.visible() && !MiniPlayer::active()) {
                 storeWindow(window, scale);
             }
             window.hide();
@@ -379,9 +460,13 @@ namespace ImGuiApp {
         LyricsPage::shutdown();
         Logo::shutdown();
         SvgIcon::shutdown();
+        ThemeImport::shutdown();
+        ThemeCatalog::shutdown();
         ThemeAssets::shutdown();
         ThemeShaders::shutdown();
         AndroidMediaControls::stop();
+        MediaControls::stop();
+        Together::shutdown();
         Services::stop();
         window.shutdownImGui();
         ImGui::DestroyContext();

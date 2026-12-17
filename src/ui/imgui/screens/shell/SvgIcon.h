@@ -45,7 +45,16 @@ namespace SvgIcon {
         Rows2,
         Rows3,
         Rows5,
-        Clapperboard
+        Clapperboard,
+        Video,
+        HeartPulse,
+        Orbit,
+        ThumbsDown,
+        AudioLines,
+        Mail,
+        Headphones,
+        PictureInPicture,
+        Gauge
     };
 
     constexpr float STROKE = 1.6f;
@@ -76,5 +85,6 @@ namespace SvgIcon {
               uint32_t textColor);
     void morph(float t, float cx, float cy, float size, uint32_t color);
     void lock(float open, float cx, float cy, float size, uint32_t color);
+    void chevron(float open, float cx, float cy, float size, uint32_t color, float stroke = STROKE);
     void shutdown();
 }
