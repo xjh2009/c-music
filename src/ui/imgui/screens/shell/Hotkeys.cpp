@@ -24,7 +24,6 @@
 
 #include <algorithm>
 #include <chrono>
-#include <iterator>
 #include <string>
 #include <utility>
 #include <vector>
@@ -66,15 +65,6 @@ namespace Hotkeys {
             return std::string(ENTRIES[action].key) + (scope == (int) Scope::Global ? "Global" : "");
         }
 
-        int defaultCombo(int action, int scope) {
-            if (scope == (int) Scope::Window && !globalSupported() && action <= (int) Action::VolumeDown) {
-                return ENTRIES[action].defaults[(int) Scope::Global];
-            }
-            return ENTRIES[action].defaults[scope];
-        }
-
-        void store();
-
         void load() {
             if (loaded) {
                 return;
@@ -84,7 +74,7 @@ namespace Hotkeys {
             for (int action = 0; action < ACTION_COUNT; action++) {
                 for (int scope = 0; scope < SCOPES; scope++) {
                     int& combo = combos[action][scope];
-                    combo = defaultCombo(action, scope);
+                    combo = ENTRIES[action].defaults[scope];
                     std::string key = storeKey(action, scope);
                     if (!saved.is_object() || !saved.contains(key) || !saved[key].is_string()) {
                         continue;
@@ -96,48 +86,13 @@ namespace Hotkeys {
                     }
                 }
             }
-
-            constexpr const char* legacy[] = {"shortcutToggle", "shortcutPrevious", "shortcutNext",
-                                              "shortcutVolumeUp", "shortcutVolumeDown"};
-            auto& config = Config::data();
-            const int scope = globalSupported() ? (int) Scope::Global : (int) Scope::Window;
-            bool migrated = false;
-            for (int action = 0; action < (int) std::size(legacy); ++action) {
-                int combo = Json::integer(config, legacy[action], -1);
-                if (config.erase(legacy[action]) == 0) {
-                    continue;
-                }
-                migrated = true;
-                if (!saved.empty() || combo < 0 ||
-                    (combo != 0 && !UiKeys::namedKey(combo & KEY_MASK))) {
-                    continue;
-                }
-                if (Json::integer(config, "shortcutLayout") < 2 &&
-                    ((action == (int) Action::Previous && combo == (CTRL | ALT | ImGuiKey_UpArrow)) ||
-                     (action == (int) Action::Next && combo == (CTRL | ALT | ImGuiKey_DownArrow)))) {
-                    continue;
-                }
-                if (combo != 0) {
-                    for (auto& pair : combos) {
-                        for (int& other : pair) {
-                            if (other == combo) {
-                                other = 0;
-                            }
-                        }
-                    }
-                }
-                combos[action][scope] = combo;
-            }
-            if (migrated) {
-                store();
-            }
         }
 
         void store() {
             nlohmann::json saved = nlohmann::json::object();
             for (int action = 0; action < ACTION_COUNT; action++) {
                 for (int scope = 0; scope < SCOPES; scope++) {
-                    if (combos[action][scope] != defaultCombo(action, scope)) {
+                    if (combos[action][scope] != ENTRIES[action].defaults[scope]) {
                         saved[storeKey(action, scope)] = UiKeys::comboLabel(combos[action][scope]);
                     }
                 }
@@ -210,7 +165,7 @@ namespace Hotkeys {
             }
 
             void reset() override {
-                assign(action, scope, defaultCombo(action, scope));
+                assign(action, scope, ENTRIES[action].defaults[scope]);
             }
         };
 
@@ -305,7 +260,7 @@ namespace Hotkeys {
         load();
         for (int action = 0; action < ACTION_COUNT; action++) {
             for (int scope = 0; scope < SCOPES; scope++) {
-                combos[action][scope] = defaultCombo(action, scope);
+                combos[action][scope] = ENTRIES[action].defaults[scope];
             }
         }
         store();
@@ -347,9 +302,7 @@ namespace Hotkeys {
         load();
         for (int i = 0; i < ACTION_COUNT; i++) {
             Action action = (Action) i;
-            const bool fallback = globalEnabled() && taken(action) &&
-                    pressed(combos[i][(int) Scope::Global], repeats(action));
-            if (fallback || pressed(combos[i][(int) Scope::Window], repeats(action))) {
+            if (pressed(combos[i][(int) Scope::Window], repeats(action))) {
                 run(action, true);
                 return;
             }
