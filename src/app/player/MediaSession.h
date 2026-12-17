@@ -1,11 +1,14 @@
 #pragma once
 
+#include "app/player/AudioPitch.h"
+
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -37,6 +40,7 @@ public:
     int pull(float* output, int frames);
     void setPaused(bool paused);
     void finishPreload();
+    const AudioPitch::Tracker* pitch() const { return tracker ? &*tracker : nullptr; }
     bool paused() const;
     void seek(double seconds);
     double position() const;
@@ -70,7 +74,7 @@ private:
     std::int64_t expected = 0;
     int rate = 48000;
     bool wantVideo = false;
-    bool analysed = true;
+    std::optional<AudioPitch::Tracker> tracker;
     double startAt = 0.0;
 
     std::unique_ptr<ByteSource> stream;

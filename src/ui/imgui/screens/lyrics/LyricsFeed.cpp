@@ -60,16 +60,12 @@ namespace LyricsFeed {
     }
 
     bool pitch(double from, double to, float& note) {
-        if (source != nullptr) {
-            return source->pitch != nullptr && source->pitch->measure(from, to, note);
-        }
-        return AudioPitch::measure(from, to, note);
+        const auto* tracker = source ? source->pitch : Player::pitch();
+        return tracker && tracker->measure(from, to, note);
     }
 
     double pitchReach() {
-        if (source != nullptr) {
-            return source->pitch != nullptr ? source->pitch->reach() : 0.0;
-        }
-        return AudioPitch::reach();
+        const auto* tracker = source ? source->pitch : Player::pitch();
+        return tracker ? tracker->reach() : 0.0;
     }
 }

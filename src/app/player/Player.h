@@ -1,6 +1,7 @@
 #pragma once
 
 #include "app/music/MusicSearch.h"
+#include "app/player/AudioPitch.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -48,6 +49,7 @@ namespace Player {
     size_t index();
     size_t place();
     size_t slot(size_t place);
+    const AudioPitch::Tracker* pitch();
     double position();
     double duration();
     float buffered();

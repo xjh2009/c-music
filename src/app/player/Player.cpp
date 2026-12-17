@@ -1344,6 +1344,7 @@ namespace Player {
             persist();
         }
         ++ticket;
+        clearPreload();
         release();
         list.clear();
         shuffled.clear();
@@ -1483,6 +1484,10 @@ namespace Player {
 
     size_t slot(size_t place) {
         return shuffling() && place < shuffled.size() ? shuffled[place] : place;
+    }
+
+    const AudioPitch::Tracker* pitch() {
+        return session ? session->pitch() : nullptr;
     }
 
     double position() {

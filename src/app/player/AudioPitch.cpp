@@ -39,7 +39,6 @@ namespace AudioPitch {
 
     struct Core {
         std::mutex lock;
-        const void* tracked = nullptr;
         std::vector<float> notes;
         std::vector<float> weights;
         double reached = 0.0;
@@ -180,27 +179,11 @@ namespace AudioPitch {
             reached = std::max(reached, centre);
         }
 
-        void begin(const void* owner) {
-            std::lock_guard<std::mutex> guard(lock);
-            tracked = owner;
-            notes.clear();
-            weights.clear();
-            reached = 0.0;
-            filled = 0;
-            carry = 0.0f;
-            carried = 0;
-            clock = 0.0;
-            head = 0.0;
-        }
-
-        void feed(const void* owner, const float* stereo, int frames, int rate, double at) {
+        void feed(const float* stereo, int frames, int rate, double at) {
             if (frames <= 0 || rate <= 0) {
                 return;
             }
             std::lock_guard<std::mutex> guard(lock);
-            if (owner != tracked) {
-                return;
-            }
             if (rate != sourceRate) {
                 configure(rate);
                 head = clock;
@@ -273,7 +256,7 @@ namespace AudioPitch {
     Tracker::~Tracker() = default;
 
     void Tracker::feed(const float* stereo, int frames, int rate, double at) {
-        core->feed(nullptr, stereo, frames, rate, at);
+        core->feed(stereo, frames, rate, at);
     }
 
     bool Tracker::measure(double from, double to, float& note) const {
@@ -282,25 +265,5 @@ namespace AudioPitch {
 
     double Tracker::reach() const {
         return core->reach();
-    }
-
-    namespace {
-        Core live;
-    }
-
-    void begin(const void* owner) {
-        live.begin(owner);
-    }
-
-    void feed(const void* owner, const float* stereo, int frames, int rate, double at) {
-        live.feed(owner, stereo, frames, rate, at);
-    }
-
-    bool measure(double from, double to, float& note) {
-        return live.measure(from, to, note);
-    }
-
-    double reach() {
-        return live.reach();
     }
 }

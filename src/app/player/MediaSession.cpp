@@ -1,5 +1,4 @@
 #include "app/player/MediaSession.h"
-#include "app/player/AudioPitch.h"
 #include "app/player/FileStream.h"
 #include "app/player/HttpStream.h"
 
@@ -140,14 +139,13 @@ MediaSession::MediaSession(std::string url, std::int64_t size, int sampleRate, b
       expected(size),
       rate(sampleRate > 0 ? sampleRate : 48000),
       wantVideo(video),
-      analysed(purpose != Purpose::Export && !video),
       startAt(std::max(0.0, start)),
       pausedFlag(purpose == Purpose::Preload) {
     quiet();
     ring.assign((size_t) (rate * RING_SECONDS) * 2, 0.0f);
     clockBase = startAt;
-    if (analysed) {
-        AudioPitch::begin(this);
+    if (purpose != Purpose::Export && !video) {
+        tracker.emplace();
     }
     if (this->url.rfind(LOCAL_PREFIX, 0) == 0) {
         std::string local = this->url.substr(std::string_view(LOCAL_PREFIX).size());
@@ -338,8 +336,8 @@ bool MediaSession::writeAudio(const float* samples, int frameCount) {
         }
         count += take;
         guard.unlock();
-        if (analysed) {
-            AudioPitch::feed(this, samples + (size_t) offset * 2, (int) take, rate, at);
+        if (tracker) {
+            tracker->feed(samples + (size_t) offset * 2, (int) take, rate, at);
         }
         offset += (int) take;
     }
