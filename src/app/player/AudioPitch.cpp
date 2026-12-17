@@ -35,10 +35,9 @@ namespace AudioPitch {
             float blend = 0.0f;
             float gain = 0.0f;
         };
-    }
 
-    struct Core {
         std::mutex lock;
+        const void* tracked = nullptr;
         std::vector<float> notes;
         std::vector<float> weights;
         double reached = 0.0;
@@ -178,92 +177,91 @@ namespace AudioPitch {
             weights[slot] = peak * peak;
             reached = std::max(reached, centre);
         }
-
-        void feed(const float* stereo, int frames, int rate, double at) {
-            if (frames <= 0 || rate <= 0) {
-                return;
-            }
-            std::lock_guard<std::mutex> guard(lock);
-            if (rate != sourceRate) {
-                configure(rate);
-                head = clock;
-            }
-            if (at >= 0.0 && std::fabs(at - clock) > JUMP) {
-                filled = 0;
-                carry = 0.0f;
-                carried = 0;
-                clock = at;
-                head = at;
-            }
-            for (int i = 0; i < frames; i++) {
-                carry += (stereo[i * 2] + stereo[i * 2 + 1]) * 0.5f;
-                if (++carried < factor) {
-                    continue;
-                }
-                buffer[filled++] = carry / (float) factor;
-                carry = 0.0f;
-                carried = 0;
-                if (filled == SIZE) {
-                    analyse();
-                    std::memmove(buffer, buffer + HOP, (size_t) (SIZE - HOP) * sizeof(float));
-                    filled = SIZE - HOP;
-                    head += (double) HOP / (double) analysisRate;
-                }
-            }
-            clock += (double) frames / (double) rate;
-        }
-
-        bool measure(double from, double to, float& note) {
-            std::lock_guard<std::mutex> guard(lock);
-            if (to <= from || notes.empty()) {
-                return false;
-            }
-            size_t first = (size_t) (std::max(0.0, from) * SLOTS);
-            size_t last = std::min(notes.size(), (size_t) (std::max(0.0, to) * SLOTS) + 1);
-            std::vector<std::pair<float, float>> heard;
-            float total = 0.0f;
-            for (size_t i = first; i < last; i++) {
-                if (weights[i] > 0.0f) {
-                    heard.emplace_back(notes[i], weights[i]);
-                    total += weights[i];
-                }
-            }
-            if (heard.size() < ENOUGH || total <= 0.0f) {
-                return false;
-            }
-            std::sort(heard.begin(), heard.end());
-            float seen = 0.0f;
-            for (const std::pair<float, float>& entry : heard) {
-                seen += entry.second;
-                if (seen >= total * 0.5f) {
-                    note = entry.first;
-                    return true;
-                }
-            }
-            note = heard.back().first;
-            return true;
-        }
-
-        double reach() {
-            std::lock_guard<std::mutex> guard(lock);
-            return reached;
-        }
-    };
-
-    Tracker::Tracker() : core(std::make_unique<Core>()) {
     }
 
-    Tracker::~Tracker() = default;
-
-    void Tracker::feed(const float* stereo, int frames, int rate, double at) {
-        core->feed(stereo, frames, rate, at);
+    void begin(const void* owner) {
+        std::lock_guard<std::mutex> guard(lock);
+        tracked = owner;
+        notes.clear();
+        weights.clear();
+        reached = 0.0;
+        filled = 0;
+        carry = 0.0f;
+        carried = 0;
+        clock = 0.0;
+        head = 0.0;
     }
 
-    bool Tracker::measure(double from, double to, float& note) const {
-        return core->measure(from, to, note);
+    void feed(const void* owner, const float* stereo, int frames, int rate, double at) {
+        if (frames <= 0 || rate <= 0) {
+            return;
+        }
+        std::lock_guard<std::mutex> guard(lock);
+        if (owner != tracked) {
+            return;
+        }
+        if (rate != sourceRate) {
+            configure(rate);
+            head = clock;
+        }
+        if (at >= 0.0 && std::fabs(at - clock) > JUMP) {
+            filled = 0;
+            carry = 0.0f;
+            carried = 0;
+            clock = at;
+            head = at;
+        }
+        for (int i = 0; i < frames; i++) {
+            carry += (stereo[i * 2] + stereo[i * 2 + 1]) * 0.5f;
+            if (++carried < factor) {
+                continue;
+            }
+            buffer[filled++] = carry / (float) factor;
+            carry = 0.0f;
+            carried = 0;
+            if (filled == SIZE) {
+                analyse();
+                std::memmove(buffer, buffer + HOP, (size_t) (SIZE - HOP) * sizeof(float));
+                filled = SIZE - HOP;
+                head += (double) HOP / (double) analysisRate;
+            }
+        }
+        clock += (double) frames / (double) rate;
     }
 
-    double Tracker::reach() const {
-        return core->reach();
+    bool measure(double from, double to, float& note) {
+        std::lock_guard<std::mutex> guard(lock);
+        if (to <= from || notes.empty()) {
+            return false;
+        }
+        size_t first = (size_t) (std::max(0.0, from) * SLOTS);
+        size_t last = std::min(notes.size(), (size_t) (std::max(0.0, to) * SLOTS) + 1);
+        std::vector<std::pair<float, float>> heard;
+        float total = 0.0f;
+        for (size_t i = first; i < last; i++) {
+            if (weights[i] > 0.0f) {
+                heard.emplace_back(notes[i], weights[i]);
+                total += weights[i];
+            }
+        }
+        if (heard.size() < ENOUGH || total <= 0.0f) {
+            return false;
+        }
+        std::sort(heard.begin(), heard.end());
+        float seen = 0.0f;
+        for (const std::pair<float, float>& entry : heard) {
+            seen += entry.second;
+            if (seen >= total * 0.5f) {
+                note = entry.first;
+                return true;
+            }
+        }
+        note = heard.back().first;
+        return true;
+    }
+
+    double reach() {
+        std::lock_guard<std::mutex> guard(lock);
+        return reached;
     }
 }

@@ -13,7 +13,6 @@
 #include "ui/imgui/screens/account/LoginDialog.h"
 #include "ui/imgui/screens/comments/CommentSection.h"
 #include "ui/imgui/screens/music/MusicGrid.h"
-#include "ui/imgui/screens/music/MusicMenus.h"
 #include "ui/imgui/screens/music/MusicRows.h"
 #include "ui/imgui/screens/shell/MainWindow.h"
 #include "ui/imgui/screens/shell/Page.h"
@@ -125,13 +124,6 @@ namespace AlbumPage {
                              false, blocked || detail.tracks.empty(), Icon::DOWNLOAD, BUTTON_H)) {
                 Downloads::add(detail.tracks);
             }
-            const std::string share = "分享";
-            float shareX = x + playW + BUTTON_GAP + w + BUTTON_GAP + downloadW + BUTTON_GAP;
-            float shareW = Page::buttonWidth(share, Icon::SHARE);
-            if (Page::button("album#share", share, shareX, actionsY, shareW, false, blocked, Icon::SHARE, BUTTON_H)) {
-                MusicMenus::share(Share::Kind::Album, detail.id, detail.name, detail.artists, detail.cover, shareX,
-                                  actionsY + BUTTON_H + 4.0f);
-            }
         }
 
         std::vector<Segments::Item> tabItems(const Albums::Detail& detail) {
@@ -178,16 +170,9 @@ namespace AlbumPage {
             bodyH = (float) detail.tracks.size() * MusicRows::ROW_H + MusicGrid::footerHeight(detail.tracks.empty());
         }
         float contentH = bodyOffset + bodyH + MainWindow::contentInset();
-        int playingRow = tab == TAB_SONGS ? MusicRows::playingIndex(detail.tracks) : -1;
-        std::string scrollId = "album#" + std::to_string(id) + "#" + std::to_string(tab);
-        float safeBottom = bottom - MainWindow::contentInset();
-        float viewH = std::max(0.0f, safeBottom - top);
-        float maxScroll = std::max(0.0f, contentH - (bottom - top));
-        bool canLocate = tab == TAB_SONGS && playingRow >= 0 && maxScroll > 1.0f;
-        Page::Scroll scroll(scrollId, top, bottom, contentH, left, width);
+        Page::Scroll scroll("album#" + std::to_string(id) + "#" + std::to_string(tab), top, bottom, contentH, left,
+                            width);
         bool blocked = scroll.begin();
-        MusicRows::Locate locate =
-                MusicRows::prepareLocate("album#locate", right, safeBottom, canLocate, false, Page::occluded());
         float y = top - scroll.offset;
         if (y + COVER > top) {
             header(detail, left, right, y, blocked);
@@ -213,18 +198,13 @@ namespace AlbumPage {
                 }
             }
         } else {
-            MusicRows::songs("album", detail.tracks, left, bodyY, width, top, bottom, blocked || locate.hovered);
+            MusicRows::songs("album", detail.tracks, left, bodyY, width, top, bottom, blocked);
             if (detail.tracks.empty()) {
                 MusicGrid::footer("album#songs", std::string(), false, true, "专辑里还没有歌曲", left, right, bodyY,
                                   blocked);
             }
         }
         scroll.end();
-        if (MusicRows::drawLocate(locate, Page::occluded())) {
-            Page::scrollTo(scrollId,
-                           MusicRows::locateTarget(bodyOffset, playingRow, MusicRows::ROW_H, viewH, maxScroll));
-            MusicRows::flashPlaying();
-        }
         if (tab == TAB_COMMENTS && scroll.offset + (bottom - top) > contentH - LOAD_AHEAD) {
             CommentSection::loadMore(Comments::Kind::Album, id);
         }

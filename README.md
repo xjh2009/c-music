@@ -17,8 +17,8 @@
 - 搜索框支持输入数字 ID 后选择歌曲或歌单，也支持 `song:123`、`playlist:123` 后回车直达。搜索框为空时可查看或清空最近的搜索记录。
 - Windows 和 Android 可从搜索框旁的扬声器图标打开听歌识曲。点击「开始识曲」后采集约 6 秒系统播放音频，在本机生成指纹并提交到网易云曲库匹配。Android 需要 10 或更高版本，并需要系统授权和声音来源应用允许捕获。
 - 歌曲右键菜单可以复制歌曲名、歌手或专辑名。全屏播放器左上角齿轮和「设置 → 歌词」都可以切换「经典样式」与「流体样式」。背景可选封面模糊、流体配色或纯色。背景流动、随音乐跳动、逐字高亮、弹簧滚动、聚焦模糊和封面缩放也可分别开启或关闭。
-- Windows 支持 SMTC，macOS 和 Linux 支持系统媒体控制。常规播放会在当前曲目尾段预载下一首网络歌曲，提前读取不超过 1 MiB。启用智能过渡时，符合条件的歌曲由智能过渡接管预载。
-- 「设置 → 快捷键」支持修改快捷键。默认 `Ctrl+Alt+←/→` 切换上一首和下一首，`Ctrl+Alt+↑/↓` 提高和降低音量 5 个百分点，`Ctrl+Alt+P` 播放或暂停。Windows 下可在后台使用。右键点击快捷键可恢复默认。
+- Windows 版支持系统媒体控制（SMTC）。下一首网络歌曲会在当前曲目尾段预载，提前读取不超过 1 MiB。
+- 「设置 → 播放」支持修改快捷键。默认 `Ctrl+Alt+←/→` 切换上一首和下一首，`Ctrl+Alt+↑/↓` 提高和降低音量 5 个百分点，`Ctrl+Alt+P` 播放或暂停。Windows 下可在后台使用。右键点击快捷键可恢复默认。
 
 GD Studio 节点协议和签名参考 [MyGo Music 网易云插件 Plus](https://github.com/xjh2009/mygo-music-netease-plus/tree/9a66ef2ce6be9230d4b145627f891f95d9cdd63c)。
 
@@ -38,27 +38,25 @@ Start-Process -FilePath .\b-music.exe -ArgumentList '--debug' -NoNewWindow -Wait
 pip install fonttools
 ```
 
-### For VS2022
+### For vs2022
 
 ```bash
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64
 cmake --build build --config Release
-cmake --build build --config MinSizeRel
 ```
 
-### For VS2026
+### For vs2026
 
 ```bash
 cmake -S . -B build -G "Visual Studio 18 2026" -A x64
 cmake --build build --config Release
-cmake --build build --config MinSizeRel
 ```
 
 ## GitHub 发布
 
 推送 Git tag 会自动构建 Windows x64、Linux x64／ARM64、macOS Intel／Apple Silicon 和 Android ARM64。所有构建成功后，GitHub Actions 会把各平台产物上传到该 tag 对应的 [Release](https://github.com/xjh2009/c-music/releases)。分支上的手动运行可检查构建并下载产物。
 
-Windows 版启动时会检查正式发布，在「设置 → 通用」也可以手动检查。点「安装并重启」后，播放器会下载并校验 Windows 单文件，再替换当前运行的 EXE。支持自更新的正式发布使用 `v主版本.次版本.修订版本` 标签。
+Windows 版启动时会检查正式发布，在「设置 → 关于」也可以手动检查。点「安装并重启」后，播放器会下载并校验 Windows 单文件，再替换当前运行的 EXE。支持自更新的正式发布使用 `v主版本.次版本.修订版本` 标签。
 
 ```bash
 git tag v0.1.0

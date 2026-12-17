@@ -7,11 +7,9 @@
 #include <nlohmann/json.hpp>
 
 #include <cstdlib>
-#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 #include <vector>
 
 namespace b_music_base_ncm::detail {
@@ -138,94 +136,6 @@ inline Result<nlohmann::json> parse_response_json(const HttpResponse &resp,
   return doc;
 }
 
-inline double j_number(const nlohmann::json &obj, const char *key) {
-  if (!obj.is_object() || !obj.contains(key) || !obj[key].is_number()) {
-    return std::numeric_limits<double>::quiet_NaN();
-  }
-  return obj[key].get<double>();
-}
-
-inline std::optional<std::string> j_opt_str(const nlohmann::json &obj,
-                                            const char *key) {
-  if (!obj.is_object() || !obj.contains(key) || !obj[key].is_string()) {
-    return std::nullopt;
-  }
-  return obj[key].get<std::string>();
-}
-
-inline std::vector<double> j_number_array(const nlohmann::json &obj,
-                                          const char *key) {
-  std::vector<double> out;
-  if (!obj.is_object() || !obj.contains(key) || !obj[key].is_array()) {
-    return out;
-  }
-  for (const auto &el : obj[key]) {
-    out.push_back(el.is_number() ? el.get<double>()
-                                 : std::numeric_limits<double>::quiet_NaN());
-  }
-  return out;
-}
-
-inline std::optional<FeatureSpan> j_feature_span(const nlohmann::json &obj,
-                                                 const char *key) {
-  if (!obj.is_object() || !obj.contains(key) || !obj[key].is_object()) {
-    return std::nullopt;
-  }
-  FeatureSpan span{};
-  span.start = j_number(obj[key], "s");
-  span.end = j_number(obj[key], "e");
-  return span;
-}
-
-inline SongFeature parse_song_feature(const nlohmann::json &item) {
-  SongFeature f{};
-  if (!item.is_object()) {
-    return f;
-  }
-  f.song_id = j_i64(item, "songId", 0);
-  f.mode = j_opt_str(item, "mode");
-  f.genre = j_opt_str(item, "genre");
-  if (item.contains("genreIdList") && item["genreIdList"].is_array()) {
-    for (const auto &el : item["genreIdList"]) {
-      if (el.is_number_integer()) {
-        f.genre_ids.push_back(el.get<std::int64_t>());
-      }
-    }
-  }
-  f.bpm = j_number(item, "bpm");
-  f.rep_bpm = j_number(item, "repBpm");
-  f.version = j_int(item, "version", 0);
-  if (item.contains("paragraph") && item["paragraph"].is_array()) {
-    for (const auto &el : item["paragraph"]) {
-      FeatureParagraph p{};
-      p.start = j_number(el, "s");
-      p.end = j_number(el, "e");
-      p.label = j_str(el, "t");
-      p.confidence = j_double(el, "conf", 0.0);
-      f.paragraphs.push_back(p);
-    }
-  }
-  f.voice_time = j_feature_span(item, "voiceTime");
-  f.drum_time = j_feature_span(item, "drumTime");
-  f.bass_time = j_feature_span(item, "baseTime");
-  f.accompaniment_time = j_feature_span(item, "accTime");
-  f.silence_time = j_feature_span(item, "silenceTime");
-  f.start_accompaniment_energy = j_number_array(item, "startAccEnergy");
-  f.end_accompaniment_energy = j_number_array(item, "endAccEnergy");
-  f.start_spectrum = j_number_array(item, "startSpectrum");
-  f.end_spectrum = j_number_array(item, "endSpectrum");
-  if (item.contains("beat") && item["beat"].is_object()) {
-    const auto &b = item["beat"];
-    FeatureBeat beat{};
-    beat.beats_per_bar = j_number(b, "beatsPerBar");
-    beat.beat_first = j_number(b, "beatFirst");
-    beat.confidence = j_number(b, "conf");
-    beat.downbeats = j_opt_str(b, "downbeatCompressed");
-    f.beat = beat;
-  }
-  return f;
-}
-
 inline UserInfo parse_user_info(const nlohmann::json &u) {
   UserInfo info{};
   if (!u.is_object()) {
@@ -301,18 +211,13 @@ parse_music_detail(const nlohmann::json &song_obj,
     m.pic_url = j_str(*al, "picUrl");
   }
 
-  const auto matches = [&](const nlohmann::json &priv) {
-    return priv.is_object() &&
-           (!priv.contains("id") || j_i64(priv, "id", 0) == m.song_id);
-  };
-  const auto *effective_priv = priv_obj;
-  if (!effective_priv || !matches(*effective_priv)) {
-    const auto it = song_obj.find("privilege");
-    effective_priv = it != song_obj.end() && matches(*it) ? &*it : nullptr;
+  const nlohmann::json *effective_priv = priv_obj;
+  if (effective_priv == nullptr && song_obj.contains("privilege") &&
+      song_obj["privilege"].is_object()) {
+    effective_priv = &song_obj["privilege"];
   }
 
-  if (effective_priv) {
-    m.play_level = j_str(*effective_priv, "plLevel");
+  if (effective_priv != nullptr && effective_priv->is_object()) {
     m.fee = j_int(*effective_priv, "fee", j_int(song_obj, "fee", 0));
     m.sp = j_int(*effective_priv, "sp", 7);
     const int st = j_int(*effective_priv, "st", 0);
@@ -327,29 +232,6 @@ parse_music_detail(const nlohmann::json &song_obj,
   }
 
   return m;
-}
-
-inline std::vector<MusicDetail> parse_music_details(const nlohmann::json &songs,
-                                                    const nlohmann::json &doc) {
-  std::unordered_map<std::int64_t, const nlohmann::json *> by_id;
-  const auto privs = doc.find("privileges");
-  if (privs != doc.end() && privs->is_array()) {
-    by_id.reserve(privs->size());
-    for (const auto &priv : *privs) {
-      const auto id = j_i64(priv, "id", 0);
-      if (id > 0) {
-        by_id.emplace(id, &priv);
-      }
-    }
-  }
-  std::vector<MusicDetail> out;
-  out.reserve(songs.size());
-  for (const auto &song : songs) {
-    const auto it = by_id.find(j_i64(song, "id", 0));
-    out.push_back(
-        parse_music_detail(song, it == by_id.end() ? nullptr : it->second));
-  }
-  return out;
 }
 
 inline PlaylistSummary parse_playlist_summary(const nlohmann::json &item) {
@@ -459,8 +341,6 @@ inline DjRadioInfo parse_dj_radio(const nlohmann::json &dj) {
   out.program_count = j_int(dj, "programCount", 0);
   out.sub_count = j_i64(dj, "subCount", 0);
   out.subed = j_bool(dj, "subed", false);
-  out.play_count = j_i64(dj, "playCount", 0);
-  out.rcmd_text = j_str(dj, "rcmdText", j_str(dj, "rcmdtext"));
   if (dj.contains("dj") && dj["dj"].is_object()) {
     out.dj = parse_user_info(dj["dj"]);
   }
@@ -480,7 +360,6 @@ inline CommentItem parse_comment_item(const nlohmann::json &c) {
   out.liked_count = j_i64(c, "likedCount", 0);
   out.reply_count = j_int(c, "replyCount", 0);
   out.liked = j_bool(c, "liked", false);
-  out.thread_id = j_str(c, "threadId");
   if (c.contains("ipLocation") && c["ipLocation"].is_object()) {
     out.ip_location = j_str(c["ipLocation"], "location");
   }

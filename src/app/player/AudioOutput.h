@@ -8,20 +8,6 @@ class MediaSession;
 
 namespace AudioOutput {
 
-    struct Envelope {
-        std::vector<double> times;
-        std::vector<double> values;
-    };
-
-    enum class Filter { None, HighPass, LowPass };
-
-    struct Shape {
-        Envelope volume;
-        Filter filter = Filter::None;
-        Envelope cutoff;
-        Envelope tempo;
-    };
-
     bool open();
     void close();
     void revive();
@@ -32,13 +18,6 @@ namespace AudioOutput {
     float energy();
     void setFade(bool enabled);
     void setBalance(bool enabled);
-    void setSpeed(double speed);
-    double lag();
-    void blend(std::shared_ptr<MediaSession> next, double startMs, Shape outgoing, Shape incoming);
-    bool blending();
-    void handover();
-    void unblend();
-    bool faded();
     std::vector<std::string> devices();
 
     void setDevice(const std::string& name);

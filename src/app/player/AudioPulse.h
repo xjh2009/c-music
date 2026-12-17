@@ -1,7 +1,6 @@
 #pragma once
 
 #include <cstdint>
-#include <memory>
 
 namespace AudioPulse {
 
@@ -13,23 +12,6 @@ namespace AudioPulse {
         float strength = 0.0f;
         std::uint32_t beats = 0;
         float tempo = 0.0f;
-    };
-
-    struct Core;
-
-    class Meter {
-    public:
-        Meter();
-        ~Meter();
-        Meter(const Meter&) = delete;
-        Meter& operator=(const Meter&) = delete;
-
-        void feed(const float* stereo, int frames, int rate);
-        void clear();
-        Frame read() const;
-
-    private:
-        std::unique_ptr<Core> core;
     };
 
     void feed(const float* stereo, int frames, int rate);

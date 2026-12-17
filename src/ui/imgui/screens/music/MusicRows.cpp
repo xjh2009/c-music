@@ -21,7 +21,6 @@
 #include "ui/imgui/panel/UiState.h"
 #include "ui/imgui/panel/UiTheme.h"
 #include "ui/imgui/panel/UiWidgets.h"
-#include "ui/imgui/theme/ThemePaintSpec.h"
 
 #include "imgui.h"
 
@@ -42,45 +41,18 @@ namespace MusicRows {
         constexpr float BADGE_CUT_Y = 5.40f;
         constexpr float BADGE_CUT_R = 5.02f;
 
-        constexpr float BADGE_FONT_MIN = 8.0f;
-
         int badgeFamily(const std::string& count) {
             return count.find_first_not_of("0123456789wk+") == std::string::npos ? UiFont::DIGITS : UiFont::MEDIUM;
-        }
-
-        SvgIcon::Badge badgeOf(const std::string& count, float iconSize) {
-            float unit = iconSize / BADGE_GRID;
-            float center = BADGE_GRID * 0.5f;
-            float font = std::max(BADGE_FONT * unit, BADGE_FONT_MIN);
-            float grow = font / (BADGE_FONT * unit);
-            return SvgIcon::Badge{count,
-                                  badgeFamily(count),
-                                  font,
-                                  (BADGE_LEFT - center) * unit,
-                                  (BADGE_MIDDLE - center) * unit,
-                                  (BADGE_CUT_X - center) * unit,
-                                  (BADGE_CUT_Y - center) * unit,
-                                  BADGE_CUT_R * unit * grow};
         }
         constexpr float ICON = 40.0f;
         constexpr float ICON_RADIUS = 8.0f;
         constexpr float PAD = 12.0f;
         constexpr float SNAP_BIAS = 0.01f;
         constexpr double DOUBLE_CLICK = 0.35;
-        constexpr double FLASH_HOLD = 0.35;
-        constexpr double FLASH_FADE = 0.65;
 
         std::string lastKey;
         double lastClick = -10.0;
         bool doubleClick = false;
-        double flashAt = -10.0;
-
-        bool inLocateCircle(const Locate& b) {
-            float r = b.size * 0.5f;
-            float dx = NewUi::mouseX - (b.x + r);
-            float dy = NewUi::mouseY - (b.y + r);
-            return dx * dx + dy * dy <= r * r && NewUi::hit(b.x, b.y, b.size, b.size);
-        }
 
         std::string lowered(const std::string& text) {
             std::string out = text;
@@ -224,7 +196,7 @@ namespace MusicRows {
         return row;
     }
 
-    CoverBox cover(const std::string& url, float x, float y, float size, float radius, int glyph) {
+    void cover(const std::string& url, float x, float y, float size, float radius, int glyph) {
         float k = UiRender::uiScale * UiRender::pixelScale();
         int pixels = std::max(1, (int) std::lround(size * k));
         uint32_t texture = url.empty() ? 0 : Covers::texture(url, pixels);
@@ -235,11 +207,10 @@ namespace MusicRows {
         if (texture == 0) {
             UiRender::roundRect(x, y, size, size, radius, UiTheme::surfaceRaised());
             UiWidgets::icon(Ui::glyph(glyph), x + size * 0.5f, y + size * 0.5f, UiTheme::textFaint(), size * 0.3f);
-            return {x, y, size};
+            return;
         }
         float shown = (float) pixels / k;
         UiRender::roundTexture(texture, x, y, shown, shown, radius, 0.0f, 0u, shown, shown);
-        return {x, y, shown};
     }
 
     uint32_t coverTint(const std::string& url, float size) {
@@ -292,8 +263,14 @@ namespace MusicRows {
         if (count.empty()) {
             SvgIcon::draw(SvgIcon::Shape::Heart, cx, cy, iconSize, ink, liked);
         } else {
+            float unit = iconSize / BADGE_GRID;
+            float center = BADGE_GRID * 0.5f;
             uint32_t label = liked ? ink : UiRender::mix(UiTheme::textSecondary(), UiTheme::textPrimary(), lit);
-            SvgIcon::draw(SvgIcon::Shape::Heart, cx, cy, iconSize, ink, liked, badgeOf(count, iconSize), label);
+            SvgIcon::draw(SvgIcon::Shape::Heart, cx, cy, iconSize, ink, liked,
+                          SvgIcon::Badge{count, badgeFamily(count), BADGE_FONT * unit, (BADGE_LEFT - center) * unit,
+                                         (BADGE_MIDDLE - center) * unit, (BADGE_CUT_X - center) * unit,
+                                         (BADGE_CUT_Y - center) * unit, BADGE_CUT_R * unit},
+                          label);
         }
         if (hovered) {
             UiCursor::hand();
@@ -318,47 +295,20 @@ namespace MusicRows {
         if (count.empty()) {
             SvgIcon::draw(SvgIcon::Shape::Comment, cx, cy, iconSize, ink);
         } else {
+            float unit = iconSize / BADGE_GRID;
+            float center = BADGE_GRID * 0.5f;
             uint32_t label = UiRender::mix(UiTheme::textSecondary(), UiTheme::textPrimary(), lit);
-            SvgIcon::draw(SvgIcon::Shape::Comment, cx, cy, iconSize, ink, false, badgeOf(count, iconSize), label);
+            SvgIcon::draw(SvgIcon::Shape::Comment, cx, cy, iconSize, ink, false,
+                          SvgIcon::Badge{count, badgeFamily(count), BADGE_FONT * unit, (BADGE_LEFT - center) * unit,
+                                         (BADGE_MIDDLE - center) * unit, (BADGE_CUT_X - center) * unit,
+                                         (BADGE_CUT_Y - center) * unit, BADGE_CUT_R * unit},
+                          label);
         }
         if (hovered) {
             UiCursor::hand();
             Page::tooltip("评论", x, y, hit, hit);
         }
         if (!blocked && NewUi::click(x, y, hit, hit)) {
-            UiSound::request(UiSound::TICK);
-            return true;
-        }
-        return false;
-    }
-
-    float badgeReach(const std::string& count, float size) {
-        if (count.empty()) {
-            return 0.0f;
-        }
-        SvgIcon::Badge badge = badgeOf(count, size * 1.15f);
-        return badge.left + UiFont::width(count, badge.family, badge.size);
-    }
-
-    bool badgeButton(const std::string& id, int shape, const std::string& hint, const std::string& count, float cx,
-                     float cy, float size, uint32_t rest, uint32_t hover, bool blocked) {
-        float x = cx - GLYPH_HIT * 0.5f;
-        float y = cy - GLYPH_HIT * 0.5f;
-        bool hovered = !blocked && NewUi::hit(x, y, GLYPH_HIT, GLYPH_HIT);
-        float lit = UiState::motion(id + "#hover", hovered ? 1.0f : 0.0f, 20.0f);
-        uint32_t ink = UiRender::mix(rest, hover, lit);
-        float iconSize = size * 1.15f;
-        if (count.empty()) {
-            SvgIcon::draw((SvgIcon::Shape) shape, cx, cy, iconSize, ink);
-        } else {
-            uint32_t label = UiRender::mix(UiTheme::textSecondary(), UiTheme::textPrimary(), lit);
-            SvgIcon::draw((SvgIcon::Shape) shape, cx, cy, iconSize, ink, false, badgeOf(count, iconSize), label);
-        }
-        if (hovered) {
-            UiCursor::hand();
-            Page::tooltip(hint, x, y, GLYPH_HIT, GLYPH_HIT);
-        }
-        if (!blocked && NewUi::click(x, y, GLYPH_HIT, GLYPH_HIT)) {
             UiSound::request(UiSound::TICK);
             return true;
         }
@@ -455,18 +405,6 @@ namespace MusicRows {
             UiRender::roundRect(x, y, w, h, Page::CARD_RADIUS, UiTheme::overlay(Ui::round(14 * lit)),
                                 Page::rowCorners(index, count));
         }
-        const MusicSearch::Song* playing = Player::current();
-        bool active = playing != nullptr &&
-                ((item.song > 0 && playing->id == item.song && (!item.local || playing->file == item.track->file)) ||
-                 (item.voice > 0 && playing->id == item.voice) ||
-                 (item.local && item.track && !item.track->file.empty() && playing->file == item.track->file));
-        if (active) {
-            float flash = playingFlash();
-            if (flash > 0.001f) {
-                UiRender::roundRect(x, y, w, h, Page::CARD_RADIUS, UiTheme::accentSoft(Ui::round(44 * flash)),
-                                    Page::rowCorners(index, count));
-            }
-        }
         float iconY = y + (h - ICON) * 0.5f;
         cover(item.cover, x + PAD, iconY, ICON, item.round ? ICON * 0.5f : ICON_RADIUS, item.glyph);
         float textX = x + PAD + ICON + PAD;
@@ -537,6 +475,10 @@ namespace MusicRows {
         int lines = 1 + (item.detail.empty() && item.extra.empty() ? 0 : 1) + (item.lyric.empty() ? 0 : 1);
         float blockH = 20.0f + (float) (lines - 1) * 20.0f;
         float titleY = y + (h - blockH) * 0.5f;
+        const MusicSearch::Song* playing = Player::current();
+        bool active = playing != nullptr &&
+                ((item.song > 0 && playing->id == item.song && (!item.local || playing->file == item.track->file)) ||
+                 (item.local && item.track && !item.track->file.empty() && playing->file == item.track->file));
         float titleW = marked(item.title, highlight, textX, titleY, 20.0f, limit - textX, UiWidgets::TEXT_BODY,
                               active ? UiTheme::accentText() : UiTheme::textPrimary(), UiFont::MEDIUM);
         float tagX = textX + titleW + 8.0f;
@@ -675,8 +617,6 @@ namespace MusicRows {
             MainWindow::showArtist(item.artist);
         } else if (item.user > 0) {
             MainWindow::showUser(item.user);
-        } else if (item.radio > 0) {
-            MainWindow::showRadio(item.radio);
         }
     }
 
@@ -747,102 +687,5 @@ namespace MusicRows {
                 prefetch(tracks[(size_t) i].cover);
             }
         }
-    }
-
-    bool isPlaying(const MusicSearch::Song& song, bool local) {
-        const MusicSearch::Song* playing = Player::current();
-        if (playing == nullptr) {
-            return false;
-        }
-        if (local) {
-            if (!song.file.empty() && playing->file == song.file) {
-                return true;
-            }
-            return song.id > 0 && playing->id == song.id && playing->file == song.file;
-        }
-        return song.id > 0 && playing->id == song.id;
-    }
-
-    int playingIndex(const std::vector<MusicSearch::Song>& tracks, bool local) {
-        for (size_t i = 0; i < tracks.size(); i++) {
-            if (isPlaying(tracks[i], local)) {
-                return (int) i;
-            }
-        }
-        return -1;
-    }
-
-    void flashPlaying() {
-        flashAt = ImGui::GetTime();
-        UiState::keepAnimating();
-    }
-
-    float playingFlash() {
-        double elapsed = ImGui::GetTime() - flashAt;
-        if (elapsed < 0.0 || elapsed >= FLASH_HOLD + FLASH_FADE) {
-            return 0.0f;
-        }
-        UiState::keepAnimating();
-        if (elapsed < FLASH_HOLD) {
-            return 1.0f;
-        }
-        return 1.0f - (float) ((elapsed - FLASH_HOLD) / FLASH_FADE);
-    }
-
-    Locate prepareLocate(const std::string& id, float right, float bottom, bool visible, bool busy, bool blocked) {
-        Locate button;
-        button.id = id;
-        button.size = LOCATE_SIZE;
-        button.x = right - LOCATE_SIZE - LOCATE_MARGIN;
-        button.y = bottom - LOCATE_SIZE - LOCATE_MARGIN;
-        button.visible = visible;
-        button.busy = busy;
-        button.hovered = visible && !blocked && inLocateCircle(button);
-        return button;
-    }
-
-    bool drawLocate(const Locate& button, bool blocked) {
-        float shown = UiState::motionFrom(button.id + "#show", button.visible ? 1.0f : 0.0f, 18.0f, 0.0f);
-        if (shown < 0.005f) {
-            return false;
-        }
-        bool active = button.visible && !blocked && inLocateCircle(button);
-        float hover = UiState::motion(button.id + "#hover", active ? 1.0f : 0.0f, 20.0f);
-        float savedAlpha = UiRender::alphaMul;
-        UiRender::alphaMul = savedAlpha * shown;
-        float r = button.size * 0.5f;
-        float cx = button.x + r;
-        float cy = button.y + r;
-        UiRender::shadow(button.x, button.y, button.size, button.size, r, 14.0f, 4.0f,
-                         UiRender::color(0, 0, 0, UiTheme::isLight() ? 42 : 90));
-        UiWidgets::overlayPanel(button.x, button.y, button.size, button.size, r, UiTheme::menu(), 0xF,
-                                ThemePaintSpec::MENU);
-        if (hover > 0.001f) {
-            UiRender::roundRect(button.x, button.y, button.size, button.size, r,
-                                UiTheme::overlay(Ui::round(22 * hover)));
-        }
-        if (button.busy) {
-            Page::spinner(cx, cy, 7.5f, UiTheme::accent());
-        } else {
-            UiWidgets::icon(Ui::glyph(Icon::LOCATE), cx, cy,
-                            UiRender::mix(UiTheme::textSecondary(), UiTheme::textPrimary(), hover), 17.0f);
-        }
-        UiRender::alphaMul = savedAlpha;
-        if (active) {
-            UiCursor::hand();
-            Page::tooltip(button.busy ? "正在定位当前播放" : "定位到当前播放", button.x, button.y, button.size,
-                          button.size);
-            if (NewUi::click(button.x, button.y, button.size, button.size)) {
-                UiSound::request(UiSound::TICK);
-                UiState::keepAnimating();
-                return true;
-            }
-        }
-        return false;
-    }
-
-    float locateTarget(float listOffset, int index, float rowH, float viewH, float maxScroll) {
-        float rowOffset = listOffset + (float) index * rowH;
-        return std::clamp(rowOffset - (viewH - rowH) * 0.5f, 0.0f, std::max(0.0f, maxScroll));
     }
 }

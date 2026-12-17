@@ -1,14 +1,11 @@
 #pragma once
 
-#include "app/player/AudioPitch.h"
-
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
 #include <memory>
 #include <mutex>
-#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -25,10 +22,8 @@ public:
         std::vector<std::uint8_t> rgba;
     };
 
-    enum class Purpose { Playback, Preload, Export };
-
     MediaSession(std::string url, std::int64_t size, int sampleRate, bool video, double start,
-                 Purpose purpose = Purpose::Playback, std::string referer = {});
+                 std::string referer = {}, bool preloading = false);
     ~MediaSession();
     MediaSession(const MediaSession&) = delete;
     MediaSession& operator=(const MediaSession&) = delete;
@@ -40,11 +35,9 @@ public:
     int pull(float* output, int frames);
     void setPaused(bool paused);
     void finishPreload();
-    const AudioPitch::Tracker* pitch() const { return tracker ? &*tracker : nullptr; }
     bool paused() const;
     void seek(double seconds);
     double position() const;
-    std::uint64_t seeks() const;
     double duration() const;
     bool opened() const;
     bool buffering() const;
@@ -74,7 +67,6 @@ private:
     std::int64_t expected = 0;
     int rate = 48000;
     bool wantVideo = false;
-    std::optional<AudioPitch::Tracker> tracker;
     double startAt = 0.0;
 
     std::unique_ptr<ByteSource> stream;
@@ -100,7 +92,6 @@ private:
     std::atomic<bool> endedFlag{false};
     std::atomic<bool> videoFlag{false};
     std::atomic<bool> seekPending{false};
-    std::atomic<std::uint64_t> seekCount{0};
     std::atomic<double> seekTarget{0.0};
     std::atomic<double> clockBase{0.0};
     std::atomic<std::int64_t> played{0};

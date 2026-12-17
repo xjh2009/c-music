@@ -235,16 +235,9 @@ namespace ArtistPage {
             bodyH = (float) detail.songs.size() * MusicRows::ROW_H + MusicGrid::footerHeight(detail.songs.empty());
         }
         float contentH = bodyOffset + bodyH + MainWindow::contentInset();
-        int playingRow = tab == TAB_SONGS ? MusicRows::playingIndex(detail.songs) : -1;
-        std::string scrollId = "artist#" + std::to_string(id) + "#" + std::to_string(tab);
-        float safeBottom = bottom - MainWindow::contentInset();
-        float viewH = std::max(0.0f, safeBottom - top);
-        float maxScroll = std::max(0.0f, contentH - (bottom - top));
-        bool canLocate = tab == TAB_SONGS && playingRow >= 0 && maxScroll > 1.0f;
-        Page::Scroll scroll(scrollId, top, bottom, contentH, left, width);
+        Page::Scroll scroll("artist#" + std::to_string(id) + "#" + std::to_string(tab), top, bottom, contentH, left,
+                            width);
         bool blocked = scroll.begin();
-        MusicRows::Locate locate =
-                MusicRows::prepareLocate("artist#locate", right, safeBottom, canLocate, false, Page::occluded());
         float y = top - scroll.offset;
         if (y + COVER > top) {
             header(detail, left, right, y, blocked);
@@ -301,7 +294,7 @@ namespace ArtistPage {
                 }
             }
         } else {
-            MusicRows::songs("artist", detail.songs, left, bodyY, width, top, bottom, blocked || locate.hovered);
+            MusicRows::songs("artist", detail.songs, left, bodyY, width, top, bottom, blocked);
             if (detail.songs.empty()) {
                 if (MusicGrid::footer("artist#songs", detail.problem, detail.loading, true, "还没有歌曲", left, right,
                                       bodyY, blocked)) {
@@ -310,11 +303,6 @@ namespace ArtistPage {
             }
         }
         scroll.end();
-        if (MusicRows::drawLocate(locate, Page::occluded())) {
-            Page::scrollTo(scrollId,
-                           MusicRows::locateTarget(bodyOffset, playingRow, MusicRows::ROW_H, viewH, maxScroll));
-            MusicRows::flashPlaying();
-        }
         if (scroll.offset + (bottom - top) <= contentH - LOAD_AHEAD) {
             return;
         }

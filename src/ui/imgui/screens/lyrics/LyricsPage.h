@@ -1,7 +1,5 @@
 #pragma once
 
-#include <string>
-
 namespace LyricsPage {
 
     void open();
@@ -13,5 +11,4 @@ namespace LyricsPage {
     bool covering();
     void draw();
     void shutdown();
-    void backdrop(const std::string& url, float w, float h, float time);
 }

@@ -183,23 +183,23 @@ namespace LyricsPage {
                                    (iy0 - y0) / size, (ix1 - x0) / size, (iy1 - y0) / size, tint, corners);
         }
 
-        void artwork(const std::string& url, float w, float h, float radius, float alpha, float audioPulse, float time) {
+        void artwork(const std::string& url, float w, float h, float radius, float alpha, float audioPulse) {
             Covers::Ambient art = Covers::ambient(url);
             if (art.base == 0 || alpha <= 0.003f) {
                 return;
             }
-            float zoom = 1.12f + 0.07f * audioPulse + 0.04f * std::sin(time * 0.07f);
+            float zoom = 1.12f + 0.07f * audioPulse + 0.04f * std::sin(backgroundClock * 0.07f);
             float aspect = w / std::max(1.0f, h);
             float spanU = (aspect >= 1.0f ? 1.0f : aspect) / zoom;
             float spanV = (aspect >= 1.0f ? 1.0f / aspect : 1.0f) / zoom;
-            float centerU = 0.5f + 0.03f * std::sin(time * 0.05f);
-            float centerV = 0.5f + 0.03f * std::cos(time * 0.043f);
+            float centerU = 0.5f + 0.03f * std::sin(backgroundClock * 0.05f);
+            float centerV = 0.5f + 0.03f * std::cos(backgroundClock * 0.043f);
             UiRender::textureRound(art.base, 0.0f, 0.0f, w, h, radius, centerU - spanU * 0.5f, centerV - spanV * 0.5f,
                                    centerU + spanU * 0.5f, centerV + spanV * 0.5f, white(alpha), TOP_CORNERS);
             float big = std::max(w, h);
             for (int i = 0; i < Covers::BLOB_COUNT; i++) {
                 const float* motion = BLOBS[i];
-                float t = time * motion[3] + motion[4];
+                float t = backgroundClock * motion[3] + motion[4];
                 float cx = w * (motion[0] + 0.09f * std::sin(t));
                 float cy = h * (motion[1] + 0.08f * std::cos(t * 0.8f));
                 float size = big * motion[2] * (1.0f + 0.08f * std::sin(t * 1.3f));
@@ -218,9 +218,9 @@ namespace LyricsPage {
             }
             UiRender::roundRect(0.0f, 0.0f, w, h, radius, 0xFF141418u, TOP_CORNERS);
             if (classicMix < 1.0f) {
-                artwork(previousArt, w, h, radius, 1.0f, pulse, backgroundClock);
+                artwork(previousArt, w, h, radius, 1.0f, pulse);
             }
-            artwork(currentArt, w, h, radius, smoothstep(classicMix), pulse, backgroundClock);
+            artwork(currentArt, w, h, radius, smoothstep(classicMix), pulse);
             auto scrim = UiRender::color(0, 0, 0, 64 - (int) (24.0f * pulse));
             UiRender::roundRect(0.0f, 0.0f, w, h, radius, scrim, TOP_CORNERS);
             UiRender::roundRectGradientV(0.0f, 0.0f, w, h, radius, 0x08000000u, 0x4C000000u);
@@ -635,13 +635,6 @@ namespace LyricsPage {
 
     }
 
-    void backdrop(const std::string& url, float w, float h, float time) {
-        UiRender::rect(0.0f, 0.0f, w, h, 0xFF141418u);
-        artwork(url, w, h, 0.0f, 1.0f, 0.0f, time);
-        UiRender::rect(0.0f, 0.0f, w, h, 0x40000000u);
-        UiRender::roundRectGradientV(0.0f, 0.0f, w, h, 0.0f, 0x08000000u, 0x4C000000u);
-    }
-
     void open() {
         if (Player::current() == nullptr) {
             return;
@@ -658,7 +651,6 @@ namespace LyricsPage {
 
     void close() {
         wanted = false;
-        NewUi::closeMenu();
     }
 
     void shutdown() {

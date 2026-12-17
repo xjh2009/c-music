@@ -2,6 +2,5 @@
 
 namespace SettingsScreen {
 
-    float contentTop();
     void draw();
 }

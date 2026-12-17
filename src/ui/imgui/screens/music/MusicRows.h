@@ -17,18 +17,6 @@ namespace MusicRows {
     constexpr float ROW_H = 56.0f;
     constexpr float LYRIC_ROW_H = 76.0f;
     constexpr float GLYPH_HIT = 24.0f;
-    constexpr float LOCATE_SIZE = 38.0f;
-    constexpr float LOCATE_MARGIN = 16.0f;
-
-    struct Locate {
-        std::string id;
-        float x = 0.0f;
-        float y = 0.0f;
-        float size = LOCATE_SIZE;
-        bool visible = false;
-        bool busy = false;
-        bool hovered = false;
-    };
 
     struct Row {
         std::string key;
@@ -50,8 +38,6 @@ namespace MusicRows {
         std::int64_t album = 0;
         std::int64_t artist = 0;
         std::int64_t user = 0;
-        std::int64_t radio = 0;
-        std::int64_t voice = 0;
         std::vector<std::int64_t> artistIds;
         std::vector<std::string> artistNames;
         std::int64_t albumLink = 0;
@@ -60,12 +46,6 @@ namespace MusicRows {
         bool local = false;
         std::int64_t source = 0;
         std::function<void(float x, float y)> remove;
-    };
-
-    struct CoverBox {
-        float x = 0.0f;
-        float y = 0.0f;
-        float size = 0.0f;
     };
 
     std::string clock(std::int64_t ms);
@@ -77,7 +57,7 @@ namespace MusicRows {
     Row songRow(const MusicSearch::Song& song);
     Row songRow(const MusicSearch::Song& song, std::int64_t source);
 
-    CoverBox cover(const std::string& url, float x, float y, float size, float radius, int glyph);
+    void cover(const std::string& url, float x, float y, float size, float radius, int glyph);
     void prefetch(const std::string& url);
     uint32_t coverTint(const std::string& url, float size);
     float marked(const std::string& text, const std::string& highlight, float x, float y, float h, float room,
@@ -85,9 +65,6 @@ namespace MusicRows {
     bool heartButton(const std::string& id, bool liked, float cx, float cy, float size, bool blocked,
                      const std::string& note = std::string(), const std::string& count = std::string());
     bool commentButton(const std::string& id, float cx, float cy, float size, bool blocked, const std::string& count);
-    float badgeReach(const std::string& count, float size);
-    bool badgeButton(const std::string& id, int shape, const std::string& hint, const std::string& count, float cx,
-                     float cy, float size, uint32_t rest, uint32_t hover, bool blocked);
     bool morphButton(const std::string& id, bool playing, float cx, float cy, float size, uint32_t rest, uint32_t hover,
                      bool blocked);
     bool shapeButton(const std::string& id, int shape, const std::string& hint, float cx, float cy, float size,
@@ -108,12 +85,4 @@ namespace MusicRows {
     bool linked(const std::vector<std::int64_t>& ids);
     void songs(const std::string& id, const std::vector<MusicSearch::Song>& tracks, float x, float y, float w,
                float top, float bottom, bool blocked);
-    bool isPlaying(const MusicSearch::Song& song, bool local = false);
-    int playingIndex(const std::vector<MusicSearch::Song>& tracks, bool local = false);
-    void flashPlaying();
-    float playingFlash();
-    Locate prepareLocate(const std::string& id, float right, float bottom, bool visible, bool busy = false,
-                         bool blocked = false);
-    bool drawLocate(const Locate& button, bool blocked = false);
-    float locateTarget(float listOffset, int index, float rowH, float viewH, float maxScroll);
 }

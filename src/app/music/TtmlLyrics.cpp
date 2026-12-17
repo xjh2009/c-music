@@ -297,27 +297,8 @@ namespace TtmlLyrics {
             }
         }
 
-        struct SplitText {
-            std::string main;
-            std::string background;
-        };
-
-        void splitText(const Node& node, std::string& mainOut, std::string& bgOut) {
-            if (!node.element()) {
-                mainOut += node.text;
-                return;
-            }
-            for (const Node& child : node.children) {
-                if (child.element() && localName(child.name) == "span" && child.attr("role") == "x-bg") {
-                    textOf(child, bgOut);
-                } else {
-                    splitText(child, mainOut, bgOut);
-                }
-            }
-        }
-
-        std::map<std::string, SplitText> headTexts(const Node& root, std::string_view group) {
-            std::map<std::string, SplitText> out;
+        std::map<std::string, std::string> headTexts(const Node& root, std::string_view group) {
+            std::map<std::string, std::string> out;
             std::vector<const Node*> groups;
             findAll(root, group, groups);
             for (const Node* entry : groups) {
@@ -325,38 +306,11 @@ namespace TtmlLyrics {
                 findAll(*entry, "text", texts);
                 for (const Node* text : texts) {
                     std::string key = text->attr("for");
-                    SplitText split;
-                    splitText(*text, split.main, split.background);
-                    split.main = trim(split.main);
-                    split.background = trim(split.background);
-                    if (!key.empty() && (!split.main.empty() || !split.background.empty()) &&
-                        out.find(key) == out.end()) {
-                        out[key] = std::move(split);
+                    std::string value = trim(textOf(*text));
+                    if (!key.empty() && !value.empty() && out.find(key) == out.end()) {
+                        out[key] = value;
                     }
                 }
-            }
-            return out;
-        }
-
-        std::string metaValue(const Node& root, std::string_view wanted) {
-            std::vector<const Node*> metas;
-            findAll(root, "meta", metas);
-            std::vector<std::string> values;
-            for (const Node* node : metas) {
-                if (node->attr("key") != wanted) {
-                    continue;
-                }
-                std::string value = trim(node->attr("value"));
-                if (!value.empty() && std::find(values.begin(), values.end(), value) == values.end()) {
-                    values.push_back(std::move(value));
-                }
-            }
-            std::string out;
-            for (size_t i = 0; i < values.size(); i++) {
-                if (i > 0) {
-                    out += " / ";
-                }
-                out += values[i];
             }
             return out;
         }
@@ -407,24 +361,22 @@ namespace TtmlLyrics {
         };
     }
 
-    Document parse(std::string_view xml) {
-        Document doc;
+    std::vector<b_music_base_ncm::LyricLine> parse(std::string_view xml) {
         std::vector<b_music_base_ncm::LyricLine> lines;
         Reader reader(xml);
         Node root = reader.document();
-        std::map<std::string, SplitText> translations = headTexts(root, "translation");
-        std::map<std::string, SplitText> romans = headTexts(root, "transliteration");
+        std::map<std::string, std::string> translations = headTexts(root, "translation");
+        std::map<std::string, std::string> romans = headTexts(root, "transliteration");
         std::vector<const Node*> bodies;
         findAll(root, "body", bodies);
         if (bodies.empty()) {
-            return doc;
+            return lines;
         }
         std::vector<const Node*> paragraphs;
         findAll(*bodies.front(), "p", paragraphs);
         for (const Node* p : paragraphs) {
             Words main;
             Words background;
-            std::string backgroundTranslation;
             std::string translation;
             std::string roman;
             for (const Node& child : p->children) {
@@ -437,23 +389,15 @@ namespace TtmlLyrics {
                 }
                 std::string role = child.attr("role");
                 if (role == "x-translation") {
-                    splitText(child, translation, backgroundTranslation);
+                    translation += textOf(child);
                 } else if (role == "x-roman") {
                     roman += textOf(child);
                 } else if (role == "x-bg") {
                     for (const Node& inner : child.children) {
                         if (!inner.element()) {
                             background.spill(inner.text);
-                            continue;
-                        }
-                        if (localName(inner.name) != "span") {
-                            continue;
-                        }
-                        std::string innerRole = inner.attr("role");
-                        if (innerRole.empty()) {
+                        } else if (localName(inner.name) == "span" && inner.attr("role").empty()) {
                             background.add(inner);
-                        } else if (innerRole == "x-translation") {
-                            backgroundTranslation += textOf(inner);
                         }
                     }
                 } else {
@@ -481,47 +425,29 @@ namespace TtmlLyrics {
                     line.dynamic_lyric.push_back(std::move(word));
                 }
             }
-            bool promotedBackground = line.original_lyric.empty();
-            if (promotedBackground) {
+            if (line.original_lyric.empty()) {
                 line.original_lyric = line.background_lyric;
                 line.background_lyric.clear();
                 for (auto& word : background.list) {
                     line.dynamic_lyric.push_back(std::move(word));
                 }
-                if (trim(translation).empty()) {
-                    translation = backgroundTranslation;
-                }
             } else {
                 line.background_dynamic_lyric = background.list;
-                line.background_translated_lyric = trim(backgroundTranslation);
             }
             std::string key = p->attr("key");
-            auto foundTranslation = translations.find(key);
             line.translated_lyric = trim(translation);
-            if (line.translated_lyric.empty() && foundTranslation != translations.end()) {
-                line.translated_lyric = !foundTranslation->second.main.empty()
-                        ? foundTranslation->second.main
-                        : (promotedBackground ? foundTranslation->second.background : std::string());
+            if (line.translated_lyric.empty() && translations.count(key) != 0) {
+                line.translated_lyric = translations[key];
             }
-            if (!promotedBackground && !line.background_lyric.empty() && line.background_translated_lyric.empty() &&
-                foundTranslation != translations.end()) {
-                line.background_translated_lyric = foundTranslation->second.background;
-            }
-            auto foundRoman = romans.find(key);
             line.roman_lyric = trim(roman);
-            if (line.roman_lyric.empty() && foundRoman != romans.end()) {
-                line.roman_lyric = foundRoman->second.main;
+            if (line.roman_lyric.empty() && romans.count(key) != 0) {
+                line.roman_lyric = romans[key];
             }
             std::string agent = p->attr("agent");
             line.duet = !agent.empty() && agent != "v1";
             lines.push_back(std::move(line));
         }
         std::stable_sort(lines.begin(), lines.end(), [](const auto& a, const auto& b) { return a.time < b.time; });
-        doc.lines = std::move(lines);
-        doc.contributor = metaValue(root, "ttmlAuthorGithubLogin");
-        if (doc.contributor.empty()) {
-            doc.contributor = metaValue(root, "ttmlAuthorGithub");
-        }
-        return doc;
+        return lines;
     }
 }

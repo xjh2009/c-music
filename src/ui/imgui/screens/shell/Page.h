@@ -57,7 +57,7 @@ namespace Page {
     bool escape(bool blocked);
     bool back(const std::string& id, const std::string& hint, float x, float y, bool blocked = false);
     bool button(const std::string& id, const std::string& text, float x, float y, float w, bool primary, bool blocked,
-                int glyph = 0, float h = FIELD_H, bool busy = false);
+                int glyph = 0, float h = FIELD_H);
     float buttonWidth(const std::string& text, int glyph = 0);
     int rowCorners(int index, int count);
     void rowHover(const std::string& id, float y, bool hovered, int corners);
@@ -69,7 +69,6 @@ namespace Page {
     bool shown(float y, float h = ROW_H);
     float scrollOffset(const std::string& id);
     void scrollTo(const std::string& id, float target);
-    void jumpTo(const std::string& id, float target);
     void forgetHidden();
     using ScrollMemory = std::vector<std::pair<std::string, float>>;
     ScrollMemory rememberScrolls();

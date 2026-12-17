@@ -10,18 +10,7 @@ namespace MusicApi {
 
         std::shared_ptr<Client> instance;
         std::unique_ptr<AsyncTasks> tasks;
-        std::uint64_t generation = 0;
-        thread_local std::uint64_t requestSession = 0;
-
-        struct RequestScope {
-            std::uint64_t previous;
-
-            explicit RequestScope(std::uint64_t id) : previous(std::exchange(requestSession, id)) {}
-
-            ~RequestScope() {
-                requestSession = previous;
-            }
-        };
+        unsigned sessionGeneration = 0;
     }
 
     void start() {
@@ -56,42 +45,21 @@ namespace MusicApi {
         return *instance;
     }
 
-    void setClient(std::shared_ptr<Client> client) {
-        instance = std::move(client);
-        ++generation;
-    }
-
-    std::uint64_t sessionId() {
-        return generation;
-    }
-
-    std::uint64_t requestSessionId() {
-        return requestSession;
-    }
-
     void post(Work work, AsyncTasks::Failure fail) {
         if (!instance || !tasks || !work) {
             return;
         }
-        auto id = generation;
-        tasks->run(
-                [target = instance, id, work = std::move(work)](std::stop_token stop) -> AsyncTasks::Continuation {
-                    RequestScope scope(id);
-                    auto next = work(*target, stop);
-                    if (!next) {
-                        return nullptr;
-                    }
-                    return [id, next = std::move(next)] {
-                        RequestScope scope(id);
-                        next();
-                    };
-                },
-                std::move(fail));
+        auto target = instance;
+        tasks->run([target, work = std::move(work)](std::stop_token stop) { return work(*target, stop); },
+                   std::move(fail));
     }
 
     bool hasSession() {
-        auto value = instance ? instance->cookies().cookie_value("MUSIC_U") : std::nullopt;
-        return value && !value->empty();
+        return instance && instance->cookies().cookie_value("MUSIC_U").has_value();
+    }
+
+    unsigned sessionVersion() {
+        return sessionGeneration;
     }
 
     std::string describe(const b_music_base_ncm::Error& error) {
@@ -112,7 +80,8 @@ namespace MusicApi {
                 return false;
             }
         }
-        setClient(std::move(next));
+        instance = std::move(next);
+        ++sessionGeneration;
         return true;
     }
 

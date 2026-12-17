@@ -2,11 +2,11 @@
 #include "ui/imgui/panel/Icon.h"
 #include "app/music/Account.h"
 #include "app/music/Login.h"
-#include "ui/imgui/screens/account/QrCode.h"
 #include "ui/imgui/screens/shell/Dialog.h"
 #include "ui/imgui/screens/shell/Page.h"
 #include "ui/imgui/screens/shell/Segments.h"
 
+#include "ui/imgui/gl/UiGL.h"
 #include "ui/imgui/panel/NewUi.h"
 #include "ui/imgui/panel/UiCommon.h"
 #include "ui/imgui/panel/UiCursor.h"
@@ -22,6 +22,8 @@
 #include "ui/imgui/widget/TextFieldWidget.h"
 
 #include "imgui.h"
+
+#include <qrcodegen.h>
 
 #include <algorithm>
 #include <cmath>
@@ -41,13 +43,21 @@ namespace LoginDialog {
         const char* const EMAIL = "login#email";
         const char* const EMAIL_PASSWORD = "login#emailPassword";
         constexpr float WIDTH = 408.0f;
-        constexpr float LINK_GAP = 6.0f;
+        constexpr float PAD = Dialog::PAD;
+        constexpr float FIELD = 30.0f;
+        constexpr float GAP = 10.0f;
+        constexpr float NOTE = 18.0f;
+        constexpr float LABEL = 18.0f;
+        constexpr float LABEL_GAP = 6.0f;
+        constexpr float LINK_H = 18.0f;
         constexpr float QR_BOX = 112.0f;
         constexpr float SIDE_GAP = 32.0f;
         constexpr float NAME_GAP = 6.0f;
         constexpr float NAME_H = 22.0f;
         constexpr float SMS_W = 104.0f;
+        constexpr float BUTTON_GAP = 16.0f;
         constexpr float AVATAR = 36.0f;
+        constexpr int QUIET = 2;
 
         enum Mode { MODE_UID, MODE_QR, MODE_PHONE, MODE_EMAIL, MODE_COUNT };
 
@@ -63,6 +73,107 @@ namespace LoginDialog {
         std::string emailPassword;
         std::string focusNext;
         bool submitRequested = false;
+
+        struct Code {
+            std::string text;
+            int size = 0;
+            std::vector<uint8_t> dark;
+        };
+
+        const Code& codeOf(const std::string& text) {
+            static Code cached;
+            if (cached.text == text) {
+                return cached;
+            }
+            cached = Code{text, 0, {}};
+            std::vector<uint8_t> temp(qrcodegen_BUFFER_LEN_MAX);
+            std::vector<uint8_t> qr(qrcodegen_BUFFER_LEN_MAX);
+            if (!qrcodegen_encodeText(text.c_str(), temp.data(), qr.data(), qrcodegen_Ecc_MEDIUM, qrcodegen_VERSION_MIN,
+                                      qrcodegen_VERSION_MAX, qrcodegen_Mask_AUTO, true)) {
+                return cached;
+            }
+            cached.size = qrcodegen_getSize(qr.data());
+            cached.dark.resize((size_t) cached.size * cached.size);
+            for (int y = 0; y < cached.size; y++) {
+                for (int x = 0; x < cached.size; x++) {
+                    cached.dark[(size_t) y * cached.size + x] = qrcodegen_getModule(qr.data(), x, y) ? 1 : 0;
+                }
+            }
+            return cached;
+        }
+
+        struct CodeTexture {
+            std::string text;
+            int pixels = 0;
+            uint32_t id = 0;
+        };
+
+        CodeTexture codeTexture;
+
+        void releaseCode() {
+            if (codeTexture.id != 0) {
+                GLuint id = codeTexture.id;
+                UiGL::DeleteTextures(1, &id);
+            }
+            codeTexture = {};
+        }
+
+        uint32_t codeImage(const Code& code, int module) {
+            int cells = code.size + QUIET * 2;
+            int pixels = module * cells;
+            if (codeTexture.id != 0 && codeTexture.text == code.text && codeTexture.pixels == pixels) {
+                return codeTexture.id;
+            }
+            releaseCode();
+            std::vector<unsigned char> rgba((size_t) pixels * pixels * 4, 255);
+            for (int row = 0; row < code.size; row++) {
+                for (int col = 0; col < code.size; col++) {
+                    if (code.dark[(size_t) row * code.size + col] == 0) {
+                        continue;
+                    }
+                    for (int py = 0; py < module; py++) {
+                        size_t line = (size_t) ((row + QUIET) * module + py) * pixels;
+                        for (int px = 0; px < module; px++) {
+                            unsigned char* p = &rgba[(line + (size_t) ((col + QUIET) * module + px)) * 4];
+                            p[0] = 0;
+                            p[1] = 0;
+                            p[2] = 0;
+                        }
+                    }
+                }
+            }
+            uint32_t id = UiImages::upload(rgba.data(), pixels, pixels);
+            if (id != 0) {
+                UiGL::BindTexture(UGL_TEXTURE_2D, id);
+                UiGL::TexParameteri(UGL_TEXTURE_2D, UGL_TEXTURE_MIN_FILTER, UGL_NEAREST);
+                UiGL::TexParameteri(UGL_TEXTURE_2D, UGL_TEXTURE_MAG_FILTER, UGL_NEAREST);
+            }
+            codeTexture = {code.text, pixels, id};
+            return id;
+        }
+
+        void drawCode(const std::string& text, float x, float y) {
+            UiRender::roundRect(x, y, QR_BOX, QR_BOX, 8.0f, UiRender::color(255, 255, 255));
+            const Code& code = codeOf(text);
+            if (code.size == 0) {
+                return;
+            }
+            float k = UiRender::uiScale * UiRender::pixelScale();
+            int cells = code.size + QUIET * 2;
+            int module = std::max(1, (int) std::floor(QR_BOX * k) / cells);
+            uint32_t id = codeImage(code, module);
+            if (id == 0) {
+                return;
+            }
+            float shown = (float) (module * cells) / k;
+            float dx = x + (QR_BOX - shown) * 0.5f;
+            float dy = y + (QR_BOX - shown) * 0.5f;
+            if (UiRender::scaleFactor == 1.0f) {
+                dx = UiRender::snapLayout(dx);
+                dy = UiRender::snapLayout(dy);
+            }
+            UiRender::texture(id, dx, dy, shown, shown);
+        }
 
         std::string live(const char* owner, const std::string& stored) {
             return NewUi::textEditing == owner ? UiInput::get(NewUi::INPUT_TEXT) : stored;
@@ -182,14 +293,14 @@ namespace LoginDialog {
 
         bool textLink(const std::string& text, float x, float y, bool blocked) {
             float w = UiFont::width(text, UiFont::MEDIUM, UiWidgets::TEXT_SMALL);
-            bool over = !blocked && NewUi::hit(x, y, w, Dialog::NOTE_H);
+            bool over = !blocked && NewUi::hit(x, y, w, LINK_H);
             uint32_t color = over ? UiTheme::textSecondary() : UiTheme::textMuted();
-            UiRender::textY(text, x, y, Dialog::NOTE_H, color, UiFont::MEDIUM, UiWidgets::TEXT_SMALL);
-            UiRender::hLine(x, x + w, y + Dialog::NOTE_H * 0.5f + 6.0f, color);
+            UiRender::textY(text, x, y, LINK_H, color, UiFont::MEDIUM, UiWidgets::TEXT_SMALL);
+            UiRender::hLine(x, x + w, y + LINK_H * 0.5f + 6.0f, color);
             if (over) {
                 UiCursor::hand();
             }
-            return !blocked && NewUi::click(x, y, w, Dialog::NOTE_H);
+            return !blocked && NewUi::click(x, y, w, LINK_H);
         }
 
         void segments(float cx, float y, bool blocked) {
@@ -242,7 +353,7 @@ namespace LoginDialog {
             float cx = x + QR_BOX * 0.5f;
             float cy = y + QR_BOX * 0.5f;
             if (!qr.link.empty()) {
-                QrCode::draw(qr.link, x, y, QR_BOX);
+                drawCode(qr.link, x, y);
             } else {
                 UiRender::roundRect(x, y, QR_BOX, QR_BOX, 8.0f, UiTheme::surfaceRaised());
             }
@@ -317,102 +428,126 @@ namespace LoginDialog {
             }
         }
 
-        float qrBody(float cx, float cy) {
+        float qrBody(float cx, float cy, bool draw) {
             const Login::QrState& qr = Login::qr();
             const Login::LocalAccount& local = Login::localAccount();
-            Page::centredText(qrHint(qr.stage, local.found), cx, cy, Dialog::NOTE_H, UiTheme::textSecondary(),
-                              UiWidgets::TEXT_CONTROL);
-            cy += Dialog::NOTE_H + Dialog::SPACE;
-            float split = UiState::motion("login#local", local.found ? 1.0f : 0.0f, 14.0f);
-            float pairW = QR_BOX * 2.0f + SIDE_GAP;
-            float rowY = UiRender::snapLayout(cy);
-            float qrX = UiRender::snapLayout(UiRender::lerp(cx - QR_BOX * 0.5f, cx - pairW * 0.5f, split));
-            qrCode(qr, qrX, rowY);
-            if (split > 0.01f) {
-                float savedAlpha = UiRender::alphaMul;
-                UiRender::alphaMul = savedAlpha * split;
-                localCard(local, UiRender::snapLayout(cx + pairW * 0.5f - QR_BOX), rowY, split > 0.99f);
-                UiRender::alphaMul = savedAlpha;
+            if (draw) {
+                Page::centredText(qrHint(qr.stage, local.found), cx, cy, NOTE, UiTheme::textSecondary(),
+                                  UiWidgets::TEXT_CONTROL);
+            }
+            cy += NOTE + 16.0f;
+            if (draw) {
+                float split = UiState::motion("login#local", local.found ? 1.0f : 0.0f, 14.0f);
+                float pairW = QR_BOX * 2.0f + SIDE_GAP;
+                float rowY = UiRender::snapLayout(cy);
+                float qrX = UiRender::snapLayout(UiRender::lerp(cx - QR_BOX * 0.5f, cx - pairW * 0.5f, split));
+                qrCode(qr, qrX, rowY);
+                if (split > 0.01f) {
+                    float savedAlpha = UiRender::alphaMul;
+                    UiRender::alphaMul = savedAlpha * split;
+                    localCard(local, UiRender::snapLayout(cx + pairW * 0.5f - QR_BOX), rowY, split > 0.99f);
+                    UiRender::alphaMul = savedAlpha;
+                }
             }
             return cy + QR_BOX + NAME_GAP + NAME_H;
         }
 
         void fieldBox(const std::shared_ptr<TextBinding>& value, float x, float y, float w, bool blocked) {
             TextFieldWidget widget(value);
-            widget.box(x, y, w, Dialog::FIELD_H)
-                    .radius(Dialog::FIELD_RADIUS)
-                    .bounds(x, y, w, Dialog::FIELD_H)
-                    .block(blocked);
+            widget.box(x, y, w, FIELD).radius(7.0f).bounds(x, y, w, FIELD).block(blocked);
             widget.paint();
         }
 
-        float formBody(float left, float width, float cy, bool working) {
+        float formBody(float left, float width, float cy, bool draw, bool working) {
+            auto label = [&](const std::string& text) {
+                if (draw) {
+                    UiRender::textY(text, left, cy, LABEL, UiTheme::textSecondary(), UiFont::MEDIUM,
+                                    UiWidgets::TEXT_SMALL);
+                }
+                cy += LABEL + LABEL_GAP;
+            };
             if (mode == MODE_UID) {
-                Dialog::label("网易云用户 UID", left, cy);
-                cy += Dialog::LABEL_H;
-                fieldBox(bindingOf(UID), left, cy, width, working);
-                return cy + Dialog::FIELD_H;
+                label("网易云 UID · 读取公开资料和歌单");
+                if (draw) {
+                    fieldBox(bindingOf(UID), left, cy, width, working);
+                }
+                return cy + FIELD;
             }
             if (mode == MODE_EMAIL) {
-                Dialog::label("邮箱", left, cy);
-                cy += Dialog::LABEL_H;
-                fieldBox(bindingOf(EMAIL), left, cy, width, working);
-                cy += Dialog::FIELD_H + Dialog::SPACE;
-                Dialog::label("密码", left, cy);
-                cy += Dialog::LABEL_H;
-                fieldBox(bindingOf(EMAIL_PASSWORD), left, cy, width, working);
-                return cy + Dialog::FIELD_H;
-            }
-            Dialog::label("手机号", left, cy);
-            cy += Dialog::LABEL_H;
-            fieldBox(bindingOf(PHONE), left, cy, width, working);
-            cy += Dialog::FIELD_H + Dialog::SPACE;
-            Dialog::label(captchaMode ? "验证码" : "密码", left, cy);
-            cy += Dialog::LABEL_H;
-            if (captchaMode) {
-                fieldBox(bindingOf(CAPTCHA), left, cy, width - SMS_W - Dialog::BUTTON_GAP, working);
-                int wait = Login::smsCooldown();
-                std::string text = wait > 0 ? std::to_string(wait) + " 秒后重发" : std::string("获取验证码");
-                float buttonY = cy + (Dialog::FIELD_H - Dialog::BUTTON_H) * 0.5f;
-                if (Dialog::button("login#sms", text, left + width - SMS_W, buttonY, SMS_W, false, working || wait > 0,
-                                   Login::sending())) {
-                    std::string number = Ui::trim(live(PHONE, phone));
-                    if (number.empty()) {
-                        Login::report("请输入手机号");
-                        focusNext = PHONE;
-                    } else {
-                        Login::sendSms(number);
-                        focusNext = CAPTCHA;
-                    }
+                label("邮箱");
+                if (draw) {
+                    fieldBox(bindingOf(EMAIL), left, cy, width, working);
                 }
-            } else {
-                fieldBox(bindingOf(PASSWORD), left, cy, width, working);
+                cy += FIELD + GAP;
+                label("密码");
+                if (draw) {
+                    fieldBox(bindingOf(EMAIL_PASSWORD), left, cy, width, working);
+                }
+                return cy + FIELD;
             }
-            cy += Dialog::FIELD_H + LINK_GAP;
-            if (textLink(captchaMode ? "使用密码登录" : "使用验证码登录", left, cy, working)) {
+            label("手机号");
+            if (draw) {
+                fieldBox(bindingOf(PHONE), left, cy, width, working);
+            }
+            cy += FIELD + GAP;
+            label(captchaMode ? "验证码" : "密码");
+            if (draw) {
+                if (captchaMode) {
+                    fieldBox(bindingOf(CAPTCHA), left, cy, width - SMS_W - 8.0f, working);
+                    int wait = Login::smsCooldown();
+                    std::string text = Login::sending() ? std::string("正在发送")
+                            : wait > 0                  ? std::to_string(wait) + " 秒后重发"
+                                                        : std::string("获取验证码");
+                    if (Page::button("login#sms", text, left + width - SMS_W, cy, SMS_W, false,
+                                     working || Login::sending() || wait > 0, 0, FIELD)) {
+                        std::string number = Ui::trim(live(PHONE, phone));
+                        if (number.empty()) {
+                            Login::report("请输入手机号");
+                            focusNext = PHONE;
+                        } else {
+                            Login::sendSms(number);
+                            focusNext = CAPTCHA;
+                        }
+                    }
+                } else {
+                    fieldBox(bindingOf(PASSWORD), left, cy, width, working);
+                }
+            }
+            cy += FIELD + GAP;
+            if (draw && textLink(captchaMode ? "使用密码登录" : "使用验证码登录", left, cy, working)) {
                 UiSound::request(UiSound::TICK);
                 NewUi::cancelTextEdit();
                 captchaMode = !captchaMode;
                 Login::clearProblem();
                 focusNext = captchaMode ? CAPTCHA : PASSWORD;
             }
-            return cy + Dialog::NOTE_H;
+            return cy + LINK_H;
         }
 
-        int layout(float x, float y, float w, float h) {
+        void busyLabel(const std::string& text, float x, float y, float w) {
+            float textW = UiFont::width(text, UiFont::MEDIUM, UiWidgets::TEXT_CONTROL);
+            float start = x + (w - (12.0f + 8.0f + textW)) * 0.5f;
+            Page::spinner(start + 6.0f, y + FIELD * 0.5f, 6.0f, UiTheme::onAccent());
+            UiRender::textY(text, start + 20.0f, y, FIELD, UiTheme::onAccent(), UiFont::MEDIUM,
+                            UiWidgets::TEXT_CONTROL);
+        }
+
+        float layout(float x, float y, float w, bool draw) {
             bool working = Login::busy();
-            float left = x + Dialog::PAD;
-            float width = w - Dialog::PAD * 2.0f;
+            float left = x + PAD;
+            float width = w - 2.0f * PAD;
             float cx = x + w * 0.5f;
             float cy = y + Dialog::HEADER;
-            segments(cx, cy, working);
-            cy += Segments::HEIGHT + Dialog::SPACE;
-            if (mode == MODE_QR) {
-                cy = qrBody(cx, cy);
-            } else {
-                cy = formBody(left, width, cy, working);
+            if (draw) {
+                segments(cx, cy, working);
             }
-            if (!focusNext.empty() && NewUi::textEditing.empty()) {
+            cy += Segments::HEIGHT + 18.0f;
+            if (mode == MODE_QR) {
+                cy = qrBody(cx, cy, draw);
+            } else {
+                cy = formBody(left, width, cy, draw, working);
+            }
+            if (draw && !focusNext.empty() && NewUi::textEditing.empty()) {
                 std::string next = focusNext;
                 focusNext.clear();
                 if (mode != MODE_QR) {
@@ -421,27 +556,36 @@ namespace LoginDialog {
             }
             const std::string& problem = Login::problem();
             if (!problem.empty() && !(mode == MODE_QR && Login::qr().stage == Login::QrStage::Failed)) {
-                cy += Dialog::SPACE;
-                if (mode == MODE_QR) {
+                cy += GAP;
+                if (draw) {
                     std::string text = UiFont::fitEnd(problem, UiFont::MEDIUM, UiWidgets::TEXT_SMALL, width);
-                    Page::centredText(text, cx, cy, Dialog::NOTE_H, UiTheme::danger(), UiWidgets::TEXT_SMALL);
-                } else {
-                    Dialog::note(problem, left, cy, width, true);
+                    if (mode == MODE_QR) {
+                        Page::centredText(text, cx, cy, NOTE, UiTheme::danger(), UiWidgets::TEXT_SMALL);
+                    } else {
+                        UiRender::textY(text, left, cy, NOTE, UiTheme::danger(), UiFont::MEDIUM, UiWidgets::TEXT_SMALL);
+                    }
                 }
-                cy += Dialog::NOTE_H;
+                cy += NOTE;
             }
-            if (mode == MODE_QR) {
-                Dialog::fit(cy, false);
-                return -1;
+            if (mode != MODE_QR) {
+                cy += BUTTON_GAP;
+                if (draw) {
+                    std::string action = mode == MODE_UID ? "加载公开歌单" : "登录";
+                    if (Page::button("login#submit", working ? std::string() : action, left, cy, width,
+                                     true, working, 0, FIELD)) {
+                        submit();
+                    }
+                    if (working) {
+                        busyLabel(mode == MODE_UID ? "正在读取" : "正在登录", left, cy, width);
+                    }
+                }
+                cy += FIELD;
             }
-            Dialog::fit(cy);
-            return Dialog::footer(x, y, w, h,
-                                  {{"login#cancel", "取消"}, {"login#submit", mode == MODE_UID ? "加载公开歌单" : "登录", true, false, working}});
+            return cy + PAD;
         }
 
         float heightOf() {
-            return Dialog::HEADER + Segments::HEIGHT + Dialog::SPACE + Dialog::NOTE_H + Dialog::SPACE + QR_BOX +
-                    NAME_GAP + NAME_H + Dialog::PAD;
+            return layout(0.0f, 0.0f, WIDTH, false);
         }
 
         void body(float x, float y, float w, float h) {
@@ -453,19 +597,13 @@ namespace LoginDialog {
                 submitRequested = false;
                 submit();
             }
+            Dialog::resize(DIALOG, WIDTH, UiState::motion("login#height", heightOf(), 18.0f));
             if (Dialog::header(DIALOG, "登录网易云音乐", x, y, w)) {
                 return;
             }
             UiRender::scissor(x, y, w, h);
-            int pressed = layout(x, y, w, h);
+            layout(x, y, w, true);
             UiRender::unscissor();
-            if (pressed == 0) {
-                Dialog::close();
-                return;
-            }
-            if (pressed == 1) {
-                submit();
-            }
         }
     }
 
@@ -476,7 +614,7 @@ namespace LoginDialog {
         Dialog::open(DIALOG, WIDTH, heightOf(), body, [] {
             Login::stopQr();
             Login::clearProblem();
-            QrCode::release();
+            releaseCode();
         });
         Login::clearProblem();
         UiState::remove("login#local");

@@ -28,8 +28,6 @@ namespace SvgIcon {
         constexpr float LOCK_SINK = 0.9f;
         constexpr float LOCK_SWING = 32.0f;
         constexpr int MORPH_KEY = 1000;
-        constexpr int CHEVRON_KEY = 3000;
-        constexpr int CHEVRON_STEPS = 16;
 
         std::map<std::tuple<int, int, bool, int>, uint32_t> textures;
         NSVGrasterizer* rasterizer = nullptr;
@@ -147,31 +145,6 @@ namespace SvgIcon {
                 case Shape::Clapperboard:
                     body = R"(<path d="m12.296 3.464 3.02 3.956"/><path d="M20.2 6 3 11l-.9-2.4c-.3-1.1.3-2.2 1.3-2.5l13.5-4c1.1-.3 2.2.3 2.5 1.3z"/><path d="M3 11h18v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="m6.18 5.276 3.1 3.899"/>)";
                     break;
-                case Shape::Video:
-                    body = R"(<path d="m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5"/><rect x="2" y="6" width="14" height="12" rx="2"/>)";
-                    break;
-                case Shape::HeartPulse:
-                    body = R"(<path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/><path d="M3.22 12H9.5l.5-1 2 4.5 2-7 1.5 3.5h5.27"/>)";
-                    break;
-                case Shape::Orbit:
-                    body = R"(<circle cx="12" cy="12" r="3"/><circle cx="19" cy="5" r="2"/><circle cx="5" cy="19" r="2"/><path d="M10.4 21.9a10 10 0 0 0 9.941-15.416"/><path d="M13.5 2.1a10 10 0 0 0-9.841 15.416"/>)";
-                    break;
-                case Shape::ThumbsDown:
-                    body = R"(<path d="M17 14V2"/><path d="M9 18.12 10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.76a2 2 0 0 0-1.79 1.11L12 22a3.13 3.13 0 0 1-3-3.88Z"/>)";
-                    break;
-                case Shape::AudioLines:
-                    body = R"(<path d="M2 10v3"/><path d="M6 6v11"/><path d="M10 3v18"/><path d="M14 8v7"/><path d="M18 5v13"/><path d="M22 10v3"/>)";
-                    break;
-                case Shape::Mail:
-                    body = R"(<rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/>)";
-                    break;
-                case Shape::PictureInPicture:
-                    body = R"(<path d="M21 9V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v10c0 1.1.9 2 2 2h4"/><rect width="10" height="7" x="12" y="13" rx="2"/>)";
-                    break;
-                case Shape::Headphones:
-                    body = R"(<path d="M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 18 0v7a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3"/>)";
-                    break;
-                case Shape::Gauge: body = R"(<path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/>)"; break;
             }
             std::string fill = filled ? "#ffffff" : "none";
             return R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill=")" +
@@ -262,16 +235,6 @@ namespace SvgIcon {
                     sink, -raise, angle);
             return R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width=")" +
                     strokeFor(pixels, STROKE) + R"(" stroke-linecap="round" stroke-linejoin="round">)" + body +
-                    "</svg>";
-        }
-
-        std::string chevronSource(float open, int pixels, float stroke) {
-            float angle = 90.0f * open;
-            char body[160];
-            std::snprintf(body, sizeof(body),
-                          "<path transform=\"rotate(%.3f 12 12)\" d=\"m9 6 6 6-6 6\"/>", angle);
-            return R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width=")" +
-                    strokeFor(pixels, stroke) + R"(" stroke-linecap="round" stroke-linejoin="round">)" + body +
                     "</svg>";
         }
 
@@ -449,23 +412,6 @@ namespace SvgIcon {
             id = found->second;
         } else {
             id = rasterize(key, lockSource((float) step / LOCK_STEPS, pixels), pixels);
-        }
-        if (id != 0) {
-            place(id, pixels, cx, cy, color);
-        }
-    }
-
-    void chevron(float open, float cx, float cy, float size, uint32_t color, float stroke) {
-        float k = UiRender::uiScale * UiRender::pixelScale();
-        int pixels = std::max(1, (int) std::lround(size * k));
-        int step = (int) std::lround(std::clamp(open, 0.0f, 1.0f) * CHEVRON_STEPS);
-        std::tuple<int, int, bool, int> key{CHEVRON_KEY + step, pixels, false, strokeKey(pixels, stroke)};
-        uint32_t id = 0;
-        auto found = textures.find(key);
-        if (found != textures.end()) {
-            id = found->second;
-        } else {
-            id = rasterize(key, chevronSource((float) step / CHEVRON_STEPS, pixels, stroke), pixels);
         }
         if (id != 0) {
             place(id, pixels, cx, cy, color);

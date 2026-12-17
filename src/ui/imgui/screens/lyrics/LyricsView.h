@@ -6,7 +6,6 @@ namespace LyricsView {
 
     void draw(float x, float y, float w, float h, float alpha, bool blocked, const LyricsAppearance::Options& options);
     void reset();
-    void drawOffline(float x, float y, float w, float h, bool motionMode, bool fresh);
     bool motion();
     void setMotion(bool on);
     bool staged();

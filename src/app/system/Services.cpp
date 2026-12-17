@@ -6,7 +6,7 @@
 #include "app/music/Lyrics.h"
 #include "app/music/MusicApi.h"
 #include "app/music/MusicSearch.h"
-#include "app/music/Recognizer.h"
+#include "app/music/SongRecognition.h"
 #include "app/player/MvPlayer.h"
 #include "app/player/Player.h"
 #include "app/system/ProxyHttp.h"
@@ -29,7 +29,7 @@ namespace Services {
         MusicApi::poll();
         Login::poll();
         MusicSearch::poll();
-        Recognizer::poll();
+        SongRecognition::poll();
         Player::poll();
         Lyrics::poll();
         MvPlayer::poll();
@@ -41,7 +41,7 @@ namespace Services {
     }
 
     void stop() {
-        Recognizer::stop();
+        SongRecognition::cancel();
 #if defined(_WIN32)
         WindowsUpdate::stop();
 #endif

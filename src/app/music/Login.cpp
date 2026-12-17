@@ -24,8 +24,6 @@ namespace Login {
 
         QrState qrState;
         std::string qrKey;
-        std::shared_ptr<MusicApi::Client> qrClient;
-        std::shared_ptr<MusicApi::Client> smsClient;
         int qrSerial = 0;
         bool checking = false;
         Clock::time_point nextCheck;
@@ -62,44 +60,34 @@ namespace Login {
             return {};
         }
 
-        void succeed(const LoginProfile& profile, bool imported, std::shared_ptr<MusicApi::Client> client) {
+        void succeed(const LoginProfile& profile, bool imported) {
             stopQr();
-            smsClient.reset();
             failure.clear();
-            MusicApi::setClient(std::move(client));
             Account::signIn(profile, imported);
             Notices::add(Notices::Kind::Done, "已登录：" + profile.nickname(), 3000);
         }
 
-        void attempt(std::function<std::string(MusicApi::Client&)> login, bool imported,
-                     std::shared_ptr<MusicApi::Client> candidate = nullptr) {
+        void attempt(std::function<std::string(MusicApi::Client&)> login, bool imported) {
             if (working) {
                 return;
             }
             working = true;
             failure.clear();
-            if (!candidate) {
-                candidate = std::make_shared<MusicApi::Client>();
-            }
-            auto session = MusicApi::sessionId();
             MusicApi::post(
-                    [login = std::move(login), imported, candidate,
-                     session](MusicApi::Client&, std::stop_token) -> AsyncTasks::Continuation {
-                        std::string error = login(*candidate);
+                    [login = std::move(login), imported](MusicApi::Client& client,
+                                                         std::stop_token) -> AsyncTasks::Continuation {
+                        std::string error = login(client);
                         LoginProfile profile;
                         if (error.empty()) {
-                            error = profileOf(*candidate, profile);
+                            error = profileOf(client, profile);
                         }
-                        return [error, profile, imported, candidate, session] {
+                        return [error, profile, imported] {
                             working = false;
-                            if (session != MusicApi::sessionId()) {
-                                return;
-                            }
                             if (!error.empty()) {
                                 failure = error;
                                 return;
                             }
-                            succeed(profile, imported, candidate);
+                            succeed(profile, imported);
                         };
                     },
                     [](const std::string& message) -> AsyncTasks::Continuation {
@@ -128,8 +116,7 @@ namespace Login {
         qrKey.clear();
         checking = false;
         failure.clear();
-        qrClient = std::make_shared<MusicApi::Client>();
-        MusicApi::request<std::string>([client = qrClient](MusicApi::Client&) { return client->create_qrcode_key(); },
+        MusicApi::request<std::string>([](MusicApi::Client& client) { return client.create_qrcode_key(); },
                                        [serial](MusicApi::Result<std::string> key) {
                                            if (serial != qrSerial) {
                                                return;
@@ -148,7 +135,6 @@ namespace Login {
 
     void stopQr() {
         ++qrSerial;
-        qrClient.reset();
         qrKey.clear();
         qrState = {};
         checking = false;
@@ -160,9 +146,8 @@ namespace Login {
         }
         smsSending = true;
         failure.clear();
-        smsClient = std::make_shared<MusicApi::Client>();
         MusicApi::request<b_music_base_ncm::SendSmsResult>(
-                [phone, client = smsClient](MusicApi::Client&) { return client->send_sms(phone); },
+                [phone](MusicApi::Client& client) { return client.send_sms(phone); },
                 [](MusicApi::Result<b_music_base_ncm::SendSmsResult> result) {
                     smsSending = false;
                     if (!result) {
@@ -202,7 +187,7 @@ namespace Login {
                     return loginError(
                             client.login_with_phone(b_music_base_ncm::PhoneLoginType::Captcha, phone, captcha));
                 },
-                false, smsClient);
+                false);
     }
 
     void withEmail(const std::string& email, const std::string& password) {
@@ -317,18 +302,18 @@ namespace Login {
         int serial = qrSerial;
         std::string key = qrKey;
         MusicApi::post(
-                [serial, key, client = qrClient](MusicApi::Client&, std::stop_token) -> AsyncTasks::Continuation {
-                    auto status = client->check_qrcode_status(key);
+                [serial, key](MusicApi::Client& client, std::stop_token) -> AsyncTasks::Continuation {
+                    auto status = client.check_qrcode_status(key);
                     LoginProfile profile;
                     std::string error;
                     if (status && status->code == QR_CONFIRMED) {
-                        error = profileOf(*client, profile);
+                        error = profileOf(client, profile);
                     }
-                    return [serial, status, profile, error, client] {
+                    return [serial, status, profile, error] {
+                        checking = false;
                         if (serial != qrSerial) {
                             return;
                         }
-                        checking = false;
                         nextCheck = Clock::now() + QR_INTERVAL;
                         if (!status) {
                             return;
@@ -346,7 +331,7 @@ namespace Login {
                                 break;
                             case QR_CONFIRMED:
                                 if (error.empty()) {
-                                    succeed(profile, false, client);
+                                    succeed(profile, false);
                                 } else {
                                     failure = error;
                                     qrState.stage = QrStage::Failed;
@@ -357,18 +342,11 @@ namespace Login {
                         }
                     };
                 },
-                [serial](const std::string&) -> AsyncTasks::Continuation {
-                    return [serial] {
-                        if (serial == qrSerial) {
-                            checking = false;
-                        }
-                    };
-                });
+                [](const std::string&) -> AsyncTasks::Continuation { return [] { checking = false; }; });
     }
 
     void stop() {
         stopQr();
-        smsClient.reset();
         working = false;
         smsSending = false;
     }

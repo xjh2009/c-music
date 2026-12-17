@@ -279,8 +279,7 @@ namespace Page {
     }
 
     bool button(const std::string& id, const std::string& text, float x, float y, float w, bool primary, bool blocked,
-                int glyph, float h, bool busy) {
-        blocked = blocked || busy;
+                int glyph, float h) {
         bool hovered = !blocked && NewUi::hit(x, y, w, h);
         float hover = UiState::motion(id + "#hover", hovered ? 1.0f : 0.0f, 18.0f);
         uint32_t ink;
@@ -298,9 +297,7 @@ namespace Page {
         }
         ThemeEffects::button(id, primary ? "primary" : "button", x, y, w, h, 7.0f, 0xF, ink, hovered);
         float textW = UiFont::width(text, UiFont::MEDIUM, UiWidgets::TEXT_CONTROL);
-        if (busy) {
-            spinner(x + w * 0.5f, y + h * 0.5f, std::max(4.0f, std::round(h * 0.2f)), ink);
-        } else if (glyph != 0 && ThemeStyle::icons()) {
+        if (glyph != 0 && ThemeStyle::icons()) {
             float contentW = BUTTON_ICON + BUTTON_ICON_GAP + textW;
             float iconX = x + (w - contentW) * 0.5f;
             UiWidgets::iconBeside(Ui::glyph(glyph), iconX + BUTTON_ICON * 0.5f, text, UiFont::MEDIUM,
@@ -408,14 +405,6 @@ namespace Page {
     void scrollTo(const std::string& id, float target) {
         std::string key = scrollKey(id);
         scrolls[key].target = target;
-        touched.insert(key);
-    }
-
-    void jumpTo(const std::string& id, float target) {
-        std::string key = scrollKey(id);
-        ScrollState& state = scrolls[key];
-        state.target = target;
-        state.shown = target;
         touched.insert(key);
     }
 

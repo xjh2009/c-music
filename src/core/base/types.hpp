@@ -1,7 +1,6 @@
 #pragma once
 
 #include <cstdint>
-#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -170,7 +169,6 @@ struct MusicDetail {
   bool no_copyright = false;
   int fee = 0;
   int sp = 0;
-  std::string play_level;
 
   [[nodiscard]] std::string format_alias() const {
     return aliases.empty() ? std::string{} : "(" + aliases.front() + ")";
@@ -228,11 +226,6 @@ struct PlaylistSubscribersResult {
   std::vector<UserInfo> subscribers;
 };
 
-struct AudioMatch {
-  MusicDetail song{};
-  std::int64_t start_time_ms = 0;
-};
-
 struct PlayUrlInfo {
   std::int64_t id = 0;
   std::string url;
@@ -262,8 +255,6 @@ struct LyricResult {
   std::string roma;
   std::string dynamic;
   int approx_lines = 0;
-  std::string lyric_user;
-  std::string trans_user;
 };
 
 struct DynamicLyricWord {
@@ -301,60 +292,12 @@ struct LyricLine {
   bool duet = false;
   std::string background_lyric;
   std::vector<DynamicLyricWord> background_dynamic_lyric;
-  std::string background_translated_lyric;
 };
 
 struct DailySigninResult {
   int code = -1;
   std::string message;
   int point = -1;
-};
-
-struct SignLottery {
-  int sign_day = 0;
-  std::int64_t lottery_id = 0;
-  int status = 0;
-  int grant_type = 0;
-};
-
-struct SignCalendar {
-  int code = -1;
-  std::string sign_str;
-  std::int64_t now = 0;
-};
-
-struct MusicSignDay {
-  std::string label;
-  bool signed_in = false;
-  bool today = false;
-};
-
-struct MusicSignStatus {
-  int code = -1;
-  std::string title;
-  std::string subtitle;
-  std::string button;
-  std::vector<MusicSignDay> days;
-};
-
-struct MusicSignRecord {
-  std::int64_t song_id = 0;
-  std::string song_name;
-  std::string artist_name;
-  std::string cover_url;
-  std::string wish_words;
-};
-
-struct UserLevelResult {
-  int code = -1;
-  int level = 0;
-  double progress = 0.0;
-  int now_play_count = 0;
-  int next_play_count = 0;
-  int now_login_count = 0;
-  int next_login_count = 0;
-  bool full = false;
-  std::string info;
 };
 
 struct DokiPlaylistResult {
@@ -382,7 +325,7 @@ struct PersonalizedPlaylistResult {
 struct VipPackageInfo {
   int vip_code = 0;
   int vip_level = 0;
-  std::optional<std::int64_t> expire_time;
+  std::int64_t expire_time = 0;
   bool is_sign = false;
 };
 
@@ -553,57 +496,10 @@ struct SongChorus {
   std::int64_t end_time_ms = 0;
 };
 
-struct FeatureSpan {
-  double start = std::numeric_limits<double>::quiet_NaN();
-  double end = std::numeric_limits<double>::quiet_NaN();
-};
-
-struct FeatureParagraph {
-  double start = std::numeric_limits<double>::quiet_NaN();
-  double end = std::numeric_limits<double>::quiet_NaN();
-  std::string label;
-  double confidence = 0.0;
-};
-
-struct FeatureBeat {
-  double beats_per_bar = std::numeric_limits<double>::quiet_NaN();
-  double beat_first = std::numeric_limits<double>::quiet_NaN();
-  double confidence = std::numeric_limits<double>::quiet_NaN();
-  std::optional<std::string> downbeats;
-};
-
-struct SongFeature {
-  std::int64_t song_id = 0;
-  double length_ms = std::numeric_limits<double>::quiet_NaN();
-  std::optional<std::string> mode;
-  std::optional<std::string> genre;
-  std::vector<std::int64_t> genre_ids;
-  double bpm = std::numeric_limits<double>::quiet_NaN();
-  double rep_bpm = std::numeric_limits<double>::quiet_NaN();
-  int version = 0;
-  std::vector<FeatureParagraph> paragraphs;
-  std::optional<FeatureSpan> voice_time;
-  std::optional<FeatureSpan> drum_time;
-  std::optional<FeatureSpan> bass_time;
-  std::optional<FeatureSpan> accompaniment_time;
-  std::optional<FeatureSpan> silence_time;
-  std::vector<double> start_accompaniment_energy;
-  std::vector<double> end_accompaniment_energy;
-  std::vector<double> start_spectrum;
-  std::vector<double> end_spectrum;
-  std::optional<FeatureBeat> beat;
-};
-
-struct SongWikiEntry {
-  std::string kind;
-  std::string title;
-  std::vector<std::string> values;
-};
 struct SongWikiBlock {
   std::string code;
   std::string title;
   std::vector<std::string> descriptions;
-  std::vector<SongWikiEntry> entries;
 };
 
 struct SongWikiSummary {
@@ -717,8 +613,6 @@ struct DjRadioInfo {
   std::int64_t sub_count = 0;
   UserInfo dj{};
   bool subed = false;
-  std::int64_t play_count = 0;
-  std::string rcmd_text;
 };
 
 struct DjProgramInfo {
@@ -732,7 +626,6 @@ struct DjProgramInfo {
   std::int64_t main_song_id = 0;
   MusicDetail main_song{};
   DjRadioInfo radio{};
-  int serial_num = 0;
 };
 
 struct DjProgramListResult {
@@ -740,25 +633,6 @@ struct DjProgramListResult {
   int count = 0;
   bool more = false;
   std::vector<DjProgramInfo> programs;
-};
-
-struct DjRadioListResult {
-  int code = -1;
-  int count = 0;
-  bool more = false;
-  std::vector<DjRadioInfo> radios;
-};
-
-struct DjCategory {
-  std::int64_t id = 0;
-  std::string name;
-  std::string pic_url;
-};
-
-struct PodcastBlock {
-  std::string code;
-  std::string title;
-  std::vector<DjRadioInfo> radios;
 };
 
 struct TypedSearchResult {
@@ -812,7 +686,6 @@ struct CommentItem {
   UserInfo user{};
   std::int64_t be_replied_comment_id = 0;
   UserInfo be_replied_user{};
-  std::string thread_id;
 };
 
 struct CommentListResult {
@@ -862,29 +735,6 @@ struct CloudUploadResult {
   std::string raw_json;
 };
 
-struct UserBinding {
-  int type = 0;
-  std::string display;
-  bool has_password = false;
-  bool expired = false;
-};
-
-struct RegionCity {
-  int id = 0;
-  std::string name;
-};
-
-struct RegionProvince {
-  int id = 0;
-  std::string name;
-  std::vector<RegionCity> cities;
-};
-
-struct RegionTable {
-  std::string version;
-  std::vector<RegionProvince> provinces;
-};
-
 struct UserDetailResult {
   int code = -1;
   int level = 0;
@@ -911,110 +761,19 @@ struct RecentSongItem {
   MusicDetail song{};
 };
 
-struct ListenTogetherUser {
-  std::int64_t user_id = 0;
-  std::string nickname;
-  std::string avatar_url;
-};
-
-struct ListenTogetherRoomInfo {
-  std::string room_id;
-  std::string chat_room_id;
-  std::int64_t creator_id = 0;
-  std::string room_type;
-  std::vector<ListenTogetherUser> users;
-};
-
 struct ListenTogetherStatus {
   int code = -1;
   bool in_room = false;
+  std::string room_id;
   std::string status;
-  ListenTogetherRoomInfo room;
+  std::string raw_json;
 };
 
 struct ListenTogetherRoom {
   int code = -1;
-  std::string type;
-  std::string message;
-  bool has_room = false;
-  ListenTogetherRoomInfo room;
-};
-
-struct ListenTogetherCheck {
-  int code = -1;
-  bool joinable = false;
-  std::string status;
-  std::string message;
-};
-
-struct ListenTogetherCommand {
-  std::string command_type;
-  std::string play_status;
-  std::int64_t progress_ms = 0;
-  std::int64_t former_song_id = 0;
-  std::int64_t target_song_id = 0;
-  std::int64_t client_seq = 0;
-  std::int64_t server_seq = 0;
-  std::int64_t user_id = 0;
-};
-
-struct ListenTogetherVersion {
-  std::int64_t user_id = 0;
-  std::int64_t version = 0;
-};
-
-struct ListenTogetherPlaylistChange {
-  std::string command_type = "REPLACE";
-  std::string play_mode = "ORDER_LOOP";
-  std::vector<ListenTogetherVersion> versions;
-  std::int64_t anchor_song_id = 0;
-  int anchor_position = -1;
-  std::vector<std::int64_t> random_list;
-  std::vector<std::int64_t> display_list;
-};
-
-struct ListenTogetherPlaylist {
-  int code = -1;
-  bool has_command = false;
-  ListenTogetherCommand command;
-  bool has_list = false;
-  std::string play_mode;
-  std::vector<std::int64_t> display_list;
-  std::vector<ListenTogetherVersion> versions;
-};
-
-struct ListenTogetherFriend {
-  ListenTogetherUser user;
-  bool online = false;
-  std::string reason;
-};
-
-struct ListenTogetherMessage {
-  int type = 0;
   std::string room_id;
-  ListenTogetherCommand command;
-  ListenTogetherUser user;
-  std::vector<std::int64_t> ignore_users;
-};
-
-struct ImCredentials {
-  int code = -1;
-  std::string app_key;
-  std::string account;
-  std::string token;
-};
-
-struct PrivateMsgContent {
-  int type = 0;
-  std::string text;
-  std::string title;
-  std::string resource_type;
-  std::int64_t resource_id = 0;
-  std::string resource_name;
-  std::string resource_detail;
-  std::string resource_cover;
-  std::string native_url;
-  std::string web_url;
+  std::string rtc_channel_id;
+  std::string raw_json;
 };
 
 struct PrivateMsgConversation {
@@ -1022,7 +781,6 @@ struct PrivateMsgConversation {
   std::int64_t last_msg_time = 0;
   std::string last_msg;
   int new_msg_count = 0;
-  PrivateMsgContent last{};
 };
 
 struct PrivateMsgListResult {
@@ -1039,7 +797,6 @@ struct PrivateMsgItem {
   UserInfo to_user{};
   std::string msg_json;
   std::string text;
-  PrivateMsgContent content{};
 };
 
 struct PrivateMsgHistoryResult {
@@ -1063,9 +820,6 @@ struct MsgCommentItem {
   bool liked = false;
   UserInfo user{};
   UserInfo be_replied_user{};
-  std::int64_t resource_id = 0;
-  std::string resource_name;
-  std::string resource_cover;
 };
 
 struct MsgCommentListResult {
@@ -1086,10 +840,6 @@ struct MsgForwardItem {
   std::string thread_id;
   std::string resource_name;
   UserInfo from_user{};
-  std::int64_t resource_id = 0;
-  std::string resource_cover;
-  std::string resource_detail;
-  int resource_type = 0;
 };
 
 struct MsgForwardListResult {
@@ -1108,13 +858,6 @@ struct MsgNoticeItem {
   bool queued = false;
   std::string push_msg;
   std::string notice_json;
-  int kind = 0;
-  UserInfo actor{};
-  std::string action;
-  std::string target_name;
-  std::string target_cover;
-  std::int64_t target_id = 0;
-  std::string thread_id;
 };
 
 struct MsgNoticeListResult {

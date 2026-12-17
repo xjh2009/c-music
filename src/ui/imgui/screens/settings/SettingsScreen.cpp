@@ -1,11 +1,10 @@
 #include "ui/imgui/screens/settings/SettingsScreen.h"
-#include "app/music/Account.h"
 #include "app/music/Downloads.h"
 #include "app/music/Lyrics.h"
 #include "app/music/PlaybackSource.h"
 #include "app/player/Player.h"
+#include "app/system/AppInfo.h"
 #include "app/system/Config.h"
-#include "app/system/Json.h"
 #include "app/system/Paths.h"
 #include "app/system/Platform.h"
 #include "app/system/ProxyHttp.h"
@@ -20,21 +19,14 @@
 #include "ui/imgui/panel/UiWidgets.h"
 #include "ui/imgui/screens/lyrics/DesktopLyrics.h"
 #include "ui/imgui/screens/lyrics/LyricsAppearance.h"
-#include "ui/imgui/screens/lyrics/LyricFonts.h"
 #include "ui/imgui/screens/lyrics/LyricsView.h"
 #include "ui/imgui/screens/player/PlayerBar.h"
-#include "ui/imgui/screens/settings/AboutPage.h"
-#include "ui/imgui/screens/settings/FontPicker.h"
-#include "ui/imgui/screens/settings/ThemeManager.h"
+#include "ui/imgui/screens/player/PlayerShortcuts.h"
 #include "ui/imgui/screens/shell/Appearance.h"
 #include "ui/imgui/screens/shell/FileDialog.h"
-#include "ui/imgui/screens/shell/Hotkeys.h"
 #include "ui/imgui/screens/shell/MainWindow.h"
 #include "ui/imgui/screens/shell/Page.h"
-#include "ui/imgui/screens/shell/SvgIcon.h"
-#include "ui/imgui/screens/theme/ThemeFonts.h"
 #include "ui/imgui/screens/theme/ThemeRuntime.h"
-#include "ui/imgui/screens/theme/ThemeShaders.h"
 #include "ui/imgui/value/Bind.h"
 #include "ui/imgui/widget/NavItemWidget.h"
 #include "ui/imgui/widget/SelectWidget.h"
@@ -44,7 +36,6 @@
 #include "ui/imgui/widget/ToggleWidget.h"
 
 #include <algorithm>
-#include <cmath>
 #include <functional>
 #include <memory>
 #include <string>
@@ -62,24 +53,14 @@ namespace SettingsScreen {
         constexpr float SIDE_W = 140.0f;
         constexpr float NAV_ITEM_H = 30.0f;
         constexpr float NAV_STEP = 32.0f;
-        constexpr float GROUP_H = 18.0f;
-        constexpr float GROUP_GAP = 12.0f;
-        constexpr float HOTKEY_LABEL_W = 136.0f;
-        constexpr float HOTKEY_GAP = 8.0f;
-        constexpr float HOTKEY_MIN_W = 110.0f;
-        constexpr float HOTKEY_STATUS_W = 76.0f;
-        constexpr float HOTKEY_STATUS_FROM = 540.0f;
-        constexpr const char* HOTKEY_TAKEN = "热键被占用";
+        constexpr float MOBILE_TABS_HEIGHT = 52.0f;
 
         enum Section {
             SECTION_PLAYBACK,
             SECTION_LYRICS,
-            SECTION_DESKTOP_LYRICS,
             SECTION_DOWNLOADS,
+            SECTION_NETWORK,
             SECTION_LOOK,
-            SECTION_THEMES,
-            SECTION_HOTKEYS,
-            SECTION_GENERAL,
             SECTION_ABOUT
         };
 
@@ -87,23 +68,34 @@ namespace SettingsScreen {
             int section;
             int glyph;
             const char* label;
-            const char* group;
         };
 
-        const char* const GROUP_MUSIC = "音乐";
-        const char* const GROUP_APP = "应用";
-
-        const Tab TABS[] = {{SECTION_PLAYBACK, Icon::PLAY, "播放", GROUP_MUSIC},
-                            {SECTION_LYRICS, Icon::LYRICS, "歌词", GROUP_MUSIC},
-                            {SECTION_DESKTOP_LYRICS, Icon::MONITOR, "桌面歌词", GROUP_MUSIC},
-                            {SECTION_DOWNLOADS, Icon::DOWNLOAD, "下载", GROUP_MUSIC},
-                            {SECTION_LOOK, Icon::PALETTE, "外观", GROUP_APP},
-                            {SECTION_THEMES, Icon::PAINTBRUSH, "主题", GROUP_APP},
-                            {SECTION_HOTKEYS, Icon::KEYBOARD, "快捷键", GROUP_APP},
-                            {SECTION_GENERAL, Icon::SETTINGS, "通用", GROUP_APP},
-                            {SECTION_ABOUT, Icon::INFO, "关于", GROUP_APP}};
+        const Tab TABS[] = {{SECTION_PLAYBACK, Icon::PLAY, "播放"},      {SECTION_LYRICS, Icon::LYRICS, "歌词"},
+                            {SECTION_DOWNLOADS, Icon::DOWNLOAD, "下载"}, {SECTION_NETWORK, Icon::EXTERNAL, "网络"},
+                            {SECTION_LOOK, Icon::PALETTE, "外观"},       {SECTION_ABOUT, Icon::INFO, "关于"}};
 
         PageTransition sections(SECTION_PLAYBACK);
+
+        class ShortcutBinding final : public ShortcutValue {
+        public:
+            ShortcutBinding(const std::string& id, PlayerShortcuts::Action action) : ShortcutValue(id), action(action) {}
+
+            std::vector<int> get() override {
+                int key = PlayerShortcuts::binding(action);
+                return key ? std::vector<int>{key} : std::vector<int>{};
+            }
+
+            void set(const std::vector<int>& combos) override {
+                PlayerShortcuts::setBinding(action, combos.empty() ? 0 : combos.front());
+            }
+
+            void reset() override {
+                PlayerShortcuts::reset(action);
+            }
+
+        private:
+            PlayerShortcuts::Action action;
+        };
 
         float mainX() {
             return Page::left() + (MainWindow::mobile ? 0.0f : SIDE_W + 14.0f);
@@ -113,16 +105,14 @@ namespace SettingsScreen {
             return Page::right() - mainX();
         }
 
-        bool select(const std::string& id, const std::shared_ptr<Choice>& choice, float rowY, bool blocked,
+        void select(const std::string& id, const std::shared_ptr<Choice>& choice, float rowY, bool blocked,
                     float width = SELECT_W) {
             SelectWidget widget(id, choice);
             if constexpr (MainWindow::mobile) {
                 width = std::min(width, 134.0f);
             }
             widget.bounds(Page::controlRight() - width, rowY + Page::FIELD_Y, width, FIELD_H).block(blocked);
-            bool showing = widget.showing();
             widget.paint();
-            return !showing && widget.showing();
         }
 
         void toggle(const std::string& id, std::function<bool()> read, std::function<void(bool)> write, float rowY,
@@ -135,24 +125,16 @@ namespace SettingsScreen {
             widget.paint();
         }
 
+        void value(const std::string& text, float rowY) {
+            float w = UiFont::width(text, UiFont::MEDIUM, UiWidgets::TEXT_CONTROL);
+            UiRender::textLine(text, Page::controlRight() - w, rowY, Page::ROW_H, UiTheme::textMuted(), UiFont::MEDIUM,
+                               UiWidgets::TEXT_CONTROL);
+        }
+
         bool action(const std::string& id, const std::string& text, int glyph, float rowY, bool blocked) {
             float w = Page::buttonWidth(text, glyph);
             return Page::button(id, text, Page::controlRight() - w, rowY + Page::FIELD_Y, w, false, blocked, glyph,
                                 FIELD_H);
-        }
-
-        void fontRow(const std::string& id, int slot, float rowY, bool blocked) {
-            const std::string choose = "选择";
-            float w = Page::buttonWidth(choose);
-            float x = Page::controlRight() - w;
-            std::string text =
-                    UiFont::fitEnd(LyricFonts::label(slot), UiFont::MEDIUM, UiWidgets::TEXT_CONTROL, WIDE_FIELD);
-            float textW = UiFont::width(text, UiFont::MEDIUM, UiWidgets::TEXT_CONTROL);
-            UiRender::textLine(text, x - 10.0f - textW, rowY, Page::ROW_H, UiTheme::textMuted(), UiFont::MEDIUM,
-                               UiWidgets::TEXT_CONTROL);
-            if (Page::button(id, choose, x, rowY + Page::FIELD_Y, w, false, blocked, 0, FIELD_H)) {
-                FontPicker::open(slot);
-            }
         }
 
         bool configFlag(const char* key, bool fallback) {
@@ -164,126 +146,54 @@ namespace SettingsScreen {
             Config::save();
         }
 
-        struct QualityChoice final : Choice {
-            bool download;
-
-            explicit QualityChoice(bool download)
-                : Choice(download ? "settings#downloadQuality" : "settings#quality"), download(download) {}
-
-            const char* name(int value) const {
-                return value == -1 ? "跟随播放音质" : Player::qualityName((Player::Quality) value);
+        std::vector<std::pair<int, std::string>> qualities() {
+            std::vector<std::pair<int, std::string>> out;
+            for (int i = 0; i < Player::QUALITY_COUNT; i++) {
+                out.emplace_back(i, Player::qualityName((Player::Quality) i));
             }
-
-            std::vector<std::string> options() override {
-                std::vector<std::string> out;
-                for (int i = download ? -1 : 0; i < Player::QUALITY_COUNT; i++) {
-                    out.emplace_back(name(i));
-                }
-                return out;
-            }
-
-            int index(const std::string& option) const {
-                for (int i = download ? -1 : 0; i < Player::QUALITY_COUNT; i++) {
-                    if (option == name(i)) {
-                        return i;
-                    }
-                }
-                return Player::QUALITY_COUNT;
-            }
-
-            std::string label() override {
-                if (!download) {
-                    return Player::qualityName(Player::quality());
-                }
-                int value = Json::integer(Config::data(), "downloadQuality", -1);
-                return name(value >= 0 && value < Player::QUALITY_COUNT ? value : -1);
-            }
-
-            bool optionEnabled(const std::string& option) override {
-                int value = index(option);
-                if (value == Player::QUALITY_COUNT) {
-                    return false;
-                }
-                if (value == -1) {
-                    return true;
-                }
-                return Player::canSetQuality((Player::Quality) value);
-            }
-
-            bool selected(const std::string& option) override {
-                return option == label() && optionEnabled(option);
-            }
-
-            uint32_t optionColor(const std::string& option, bool selected) override {
-                return optionEnabled(option) ? Choice::optionColor(option, selected) : UiTheme::textFaint();
-            }
-
-            bool optionMark(const std::string&) override {
-                return true;
-            }
-
-            void paintOptionMark(const std::string& option, float x, float y, float size) override {
-                float cx = x + size * 0.5f;
-                float cy = y + size * 0.5f;
-                if (!optionEnabled(option)) {
-                    SvgIcon::draw(SvgIcon::Shape::Lock, cx, cy, size, UiTheme::textFaint());
-                } else if (selected(option)) {
-                    UiWidgets::check(cx, cy, UiTheme::textPrimary());
-                }
-            }
-
-            void choose(const std::string& option) override {
-                if (!optionEnabled(option)) {
-                    return;
-                }
-                int value = index(option);
-                if (download) {
-                    Config::data()["downloadQuality"] = value;
-                    Config::save();
-                } else {
-                    Player::setQuality((Player::Quality) value);
-                }
-            }
-        };
-
-        void qualitySelect(bool download, float y, bool blocked, float width) {
-            auto choice = std::make_shared<QualityChoice>(download);
-            if (select(choice->owner, choice, y, blocked, width)) {
-                Account::refreshMembership();
-            }
+            return out;
         }
 
-        struct Group {
-            const char* caption;
-            int rows;
-            void (*paint)(float y, bool blocked);
-        };
-
-        void groupPage(const std::string& id, bool covered, const std::vector<Group>& groups) {
-            float height = (float) (groups.size() - 1) * Page::GAP;
-            for (const Group& group : groups) {
-                height += (group.caption != nullptr ? Page::CAPTION_H : 0.0f) + (float) group.rows * Page::ROW_H;
-            }
-            Page::Scroll body(id, contentTop(), MainWindow::contentBottom() - MainWindow::contentInset() - 14.0f,
-                              height);
+        void cardPage(const std::string& id, int rows, bool covered, const std::function<void(float, bool)>& paint) {
+            float top = Page::top() + (MainWindow::mobile ? MOBILE_TABS_HEIGHT : 0.0f);
+            Page::Scroll body(id, top, MainWindow::contentBottom() - MainWindow::contentInset() - 14.0f,
+                              rows * Page::ROW_H);
             bool outside = body.begin();
             bool blocked = outside || covered;
             float y = body.top - body.offset;
-            for (const Group& group : groups) {
-                if (group.caption != nullptr) {
-                    Page::caption(group.caption, y);
-                    y += Page::CAPTION_H;
-                }
-                Page::card(y, group.rows);
-                group.paint(y, blocked);
-                y += (float) group.rows * Page::ROW_H + Page::GAP;
-            }
+            Page::card(y, rows);
+            paint(y, blocked);
             body.end();
         }
 
-        void outputRows(float y, bool blocked) {
+        void playbackRows(float y, bool blocked) {
+            using Source = PlaybackSource::Mode;
+            Page::label("音源解析", y);
+            select("settings#playbackSource",
+                   ModeBinding::mapped<Source>(
+                           "settings#playbackSource", PlaybackSource::mode, PlaybackSource::setMode,
+                           {{Source::Auto, "自动"}, {Source::Official, "网易云官方"},
+                            {Source::Org, "GD Studio · 国内"}, {Source::Xyz, "GD Studio · 国际"},
+                            {Source::MusicApi, "GD Studio · API"}}),
+                   y, blocked);
+            y += Page::ROW_H;
+
             Page::label("播放音质", y);
-            qualitySelect(false, y, blocked, DEVICE_W);
+            select("settings#quality",
+                   ModeBinding::mapped<int>(
+                           "settings#quality", [] { return (int) Player::quality(); },
+                           [](int value) { Player::setQuality((Player::Quality) value); }, qualities()),
+                   y, blocked);
+            y += Page::ROW_H;
+
+            Page::label("音乐淡入淡出", y);
+            toggle("settings#fade", [] { return Player::fade(); }, [](bool on) { Player::setFade(on); }, y, blocked);
+            y += Page::ROW_H;
+
+            Page::label("音量平衡", y);
+            toggle(
+                    "settings#balance", [] { return Player::volumeBalance(); },
+                    [](bool on) { Player::setVolumeBalance(on); }, y, blocked);
             y += Page::ROW_H;
 
             Page::label("输出设备", y);
@@ -298,53 +208,23 @@ namespace SettingsScreen {
                            [](const std::string& name) { Player::setOutputDevice(name); }, std::move(outputs),
                            active.empty() ? "系统默认" : active),
                    y, blocked, DEVICE_W);
-        }
-
-        void effectRows(float y, bool blocked) {
-            Page::label("音乐淡入淡出", y);
-            toggle("settings#fade", [] { return Player::fade(); }, [](bool on) { Player::setFade(on); }, y, blocked);
             y += Page::ROW_H;
 
-            Page::label("音量平衡", y);
+            Page::label("界面音效", y);
             toggle(
-                    "settings#balance", [] { return Player::volumeBalance(); },
-                    [](bool on) { Player::setVolumeBalance(on); }, y, blocked);
+                    "settings#sounds", [] { return Appearance::uiSounds(); },
+                    [](bool on) { Appearance::setUiSounds(on); }, y, blocked);
             y += Page::ROW_H;
 
-            Page::label("智能过渡", y);
-            toggle(
-                    "settings#automix", [] { return Player::automix(); }, [](bool on) { Player::setAutomix(on); }, y,
-                    blocked);
-        }
-
-        void sourceRows(float y, bool blocked) {
-            using Source = PlaybackSource::Mode;
-            Page::label("音源解析", y);
-            select("settings#playbackSource",
-                   ModeBinding::mapped<Source>(
-                           "settings#playbackSource", PlaybackSource::mode, PlaybackSource::setMode,
-                           {{Source::Auto, "自动"}, {Source::Official, "网易云官方"},
-                            {Source::Org, "GD Studio · 国内"}, {Source::Xyz, "GD Studio · 国际"},
-                            {Source::MusicApi, "GD Studio · API"}}),
-                   y, blocked || !Player::unblock());
-            y += Page::ROW_H;
-
-            Page::label("允许使用其他音源", y);
-            toggle(
-                    "settings#unblock", [] { return Player::unblock(); }, [](bool on) { Player::setUnblock(on); }, y,
-                    blocked);
-        }
-
-        void roamRows(float y, bool blocked) {
-            Page::label("漫游偏好", y);
-            select("settings#roamTaste",
-                   ModeBinding::mapped<Player::Taste>(
-                           "settings#roamTaste", [] { return Player::taste(); },
-                           [](Player::Taste value) { Player::setTaste(value); },
-                           {{Player::Taste::Default, "默认"},
-                            {Player::Taste::Familiar, "熟悉的歌"},
-                            {Player::Taste::Explore, "没听过的歌"}}),
-                   y, blocked, DEVICE_W);
+            for (int i = 0; i < PlayerShortcuts::Count; ++i) {
+                auto action = (PlayerShortcuts::Action) i;
+                auto id = "settings#shortcut" + std::to_string(i);
+                Page::label(std::string("快捷键 · ") + PlayerShortcuts::label(action), y);
+                ShortcutWidget widget(id, std::make_shared<ShortcutBinding>(id, action));
+                widget.bounds(Page::controlRight() - SELECT_W, y + Page::FIELD_Y, SELECT_W, FIELD_H).block(blocked);
+                widget.paint();
+                y += Page::ROW_H;
+            }
         }
 
         void lyricsRows(float y, bool blocked) {
@@ -369,39 +249,14 @@ namespace SettingsScreen {
                        [effect](bool on) { setEffect(effect, on); }, y, blocked);
                 y += Page::ROW_H;
             }
-        }
-
-        void lyricSourceRows(float y, bool blocked) {
-            Page::label("歌词优先来源", y);
-            select("settings#lyricPriority",
-                   ModeBinding::mapped<Lyrics::Priority>(
-                           "settings#lyricPriority", [] { return Lyrics::priority(); },
-                           [](Lyrics::Priority value) { Lyrics::setPriority(value); },
-                           {{Lyrics::Priority::Amll, "AMLL-TTML 数据库"},
-                            {Lyrics::Priority::Ncm, "网易云歌词"}}),
-                   y, blocked);
-            y += Page::ROW_H;
-
-            Page::label("歌词简繁转换", y);
-            select("settings#lyricScript",
-                   ModeBinding::mapped<Lyrics::Script>(
-                           "settings#lyricScript", [] { return Lyrics::script(); },
-                           [](Lyrics::Script value) { Lyrics::setScript(value); },
-                           {{Lyrics::Script::Original, "不转换"},
-                            {Lyrics::Script::Simplified, "简体"},
-                            {Lyrics::Script::Traditional, "繁体"}}),
-                   y, blocked);
-            y += Page::ROW_H;
-
             Page::label("歌词显示模式", y);
             select("settings#lyricMode",
                    ModeBinding::mapped<bool>(
                            "settings#lyricMode", [] { return LyricsView::motion(); },
                            [](bool on) { LyricsView::setMotion(on); }, {{false, "滚动"}, {true, "动态"}}),
                    y, blocked);
-        }
+            y += Page::ROW_H;
 
-        void lyricTextRows(float y, bool blocked) {
             Page::label("显示歌词翻译", y);
             toggle(
                     "settings#translation", [] { return configFlag("lyricTranslation", true); },
@@ -416,38 +271,18 @@ namespace SettingsScreen {
                         Lyrics::reload();
                     },
                     y, blocked);
-        }
-
-        void lyricFontRows(float y, bool blocked) {
-            Page::label("滚动歌词字体", y);
-            fontRow("settings#scrollFont", UiFont::LYRIC_SCROLL, y, blocked);
+            if (!DesktopLyrics::supported()) {
+                return;
+            }
             y += Page::ROW_H;
 
-            Page::label("动态歌词字体", y);
-            fontRow("settings#motionFont", UiFont::LYRIC_MOTION, y, blocked);
-        }
-
-        void desktopShowRows(float y, bool blocked) {
-            Page::label("显示桌面歌词", y);
+            Page::label("桌面歌词", y);
             toggle(
                     "settings#desktopLyrics", [] { return DesktopLyrics::enabled(); },
                     [](bool on) { DesktopLyrics::setEnabled(on); }, y, blocked);
             y += Page::ROW_H;
 
-            Page::label("锁定桌面歌词", y);
-            toggle(
-                    "settings#desktopLocked", [] { return DesktopLyrics::locked(); },
-                    [](bool on) { DesktopLyrics::setLocked(on); }, y, blocked);
-            y += Page::ROW_H;
-
-            Page::label("全屏时隐藏", y);
-            toggle(
-                    "settings#desktopYield", [] { return DesktopLyrics::hiddenOnFullscreen(); },
-                    [](bool on) { DesktopLyrics::setHiddenOnFullscreen(on); }, y, blocked);
-        }
-
-        void desktopLayoutRows(float y, bool blocked) {
-            Page::label("显示行数", y);
+            Page::label("桌面歌词显示行数", y);
             select("settings#desktopLines",
                    ModeBinding::mapped<int>(
                            "settings#desktopLines", [] { return DesktopLyrics::lines(); },
@@ -456,7 +291,7 @@ namespace SettingsScreen {
                    y, blocked);
             y += Page::ROW_H;
 
-            Page::label("对齐方式", y);
+            Page::label("桌面歌词对齐方式", y);
             select("settings#desktopAlign",
                    ModeBinding::mapped<int>(
                            "settings#desktopAlign", [] { return DesktopLyrics::align(); },
@@ -465,91 +300,25 @@ namespace SettingsScreen {
                             {DesktopLyrics::ALIGN_CENTER, "居中"},
                             {DesktopLyrics::ALIGN_RIGHT, "右对齐"}}),
                    y, blocked);
-        }
-
-        float afterLabel(const std::string& label) {
-            return mainX() + 16.0f + UiFont::width(label, UiFont::MEDIUM, UiWidgets::TEXT_CONTROL) + 10.0f;
-        }
-
-        void note(const std::string& label, const std::string& text, float rowY, uint32_t color) {
-            float x = afterLabel(label);
-            float room = Page::controlRight() - 40.0f - x;
-            UiRender::textY(UiFont::fitEnd(text, UiFont::MEDIUM, UiWidgets::TEXT_SMALL, room), x, rowY, Page::ROW_H,
-                            color, UiFont::MEDIUM, UiWidgets::TEXT_SMALL);
-        }
-
-        void shortcutField(Hotkeys::Action action, Hotkeys::Scope scope, float x, float rowY, float w, bool blocked) {
-            std::shared_ptr<ShortcutValue> value = Hotkeys::value(action, scope);
-            bool taken = scope == Hotkeys::Scope::Global && Hotkeys::taken(action);
-            ShortcutWidget field(value->owner, value);
-            field.conflict(taken).bounds(x, rowY + Page::FIELD_Y, w, FIELD_H).block(blocked);
-            field.paint();
-            if (field.hovered()) {
-                std::string hint = field.recording() ? "退格键清空，Esc 取消"
-                        : taken                      ? "已被其他程序占用"
-                                                     : "单击修改，右键恢复默认";
-                Page::tooltip(hint, x, rowY + Page::FIELD_Y, w, FIELD_H);
-            }
-        }
-
-        void hotkeyRows(float y, bool blocked) {
-            bool global = Hotkeys::globalSupported();
-            bool globalOn = Hotkeys::globalEnabled();
-            float inner = Page::controlRight() - mainX() - 16.0f;
-            float statusW = global && mainW() >= HOTKEY_STATUS_FROM ? HOTKEY_STATUS_W : 0.0f;
-            float room = inner - HOTKEY_LABEL_W - statusW;
-            float fieldW = global ? std::clamp((room - HOTKEY_GAP) * 0.5f, HOTKEY_MIN_W, SELECT_W) : SELECT_W;
-            float globalX = Page::controlRight() - statusW - fieldW;
-            float windowX = global ? globalX - HOTKEY_GAP - fieldW : Page::controlRight() - fieldW;
-            if (global) {
-                UiRender::textY("功能说明", mainX() + 16.0f, y, Page::ROW_H, UiTheme::textMuted(), UiFont::MEDIUM,
-                                UiWidgets::TEXT_CONTROL);
-                Page::centredText("快捷键", windowX + fieldW * 0.5f, y, Page::ROW_H, UiTheme::textMuted(),
-                                  UiWidgets::TEXT_CONTROL);
-                Page::centredText("全局快捷键", globalX + fieldW * 0.5f, y, Page::ROW_H, UiTheme::textMuted(),
-                                  UiWidgets::TEXT_CONTROL);
-                y += Page::ROW_H;
-            }
-            for (int i = 0; i < Hotkeys::ACTION_COUNT; i++) {
-                Hotkeys::Action action = (Hotkeys::Action) i;
-                Page::label(Hotkeys::name(action), y);
-                shortcutField(action, Hotkeys::Scope::Window, windowX, y, fieldW, blocked);
-                if (global && Hotkeys::hasGlobal(action)) {
-                    float savedAlpha = UiRender::alphaMul;
-                    UiRender::alphaMul = globalOn ? savedAlpha : savedAlpha * 0.45f;
-                    shortcutField(action, Hotkeys::Scope::Global, globalX, y, fieldW, blocked || !globalOn);
-                    UiRender::alphaMul = savedAlpha;
-                    if (statusW > 0.0f && Hotkeys::taken(action)) {
-                        UiRender::textY(HOTKEY_TAKEN, globalX + fieldW + 10.0f, y, Page::ROW_H, UiTheme::danger(),
-                                        UiFont::MEDIUM, UiWidgets::TEXT_SMALL);
-                    }
-                }
-                y += Page::ROW_H;
-            }
-        }
-
-        void globalHotkeyRows(float y, bool blocked) {
-            Page::label("启用全局快捷键", y);
-            toggle(
-                    "settings#globalHotkeys", [] { return Hotkeys::globalEnabled(); },
-                    [](bool on) { Hotkeys::setGlobalEnabled(on); }, y, blocked);
             y += Page::ROW_H;
 
-            const std::string mediaLabel = "使用系统媒体快捷键";
-            Page::label(mediaLabel, y);
-            if (Hotkeys::mediaTaken()) {
-                note(mediaLabel, "部分按键被其他程序占用", y, UiTheme::danger());
-            }
+            Page::label("锁定桌面歌词", y);
             toggle(
-                    "settings#mediaHotkeys", [] { return Hotkeys::mediaEnabled(); },
-                    [](bool on) { Hotkeys::setMediaEnabled(on); }, y, blocked);
+                    "settings#desktopLocked", [] { return DesktopLyrics::locked(); },
+                    [](bool on) { DesktopLyrics::setLocked(on); }, y, blocked);
+            y += Page::ROW_H;
+
+            Page::label("全屏时隐藏桌面歌词", y);
+            toggle(
+                    "settings#desktopYield", [] { return DesktopLyrics::hiddenOnFullscreen(); },
+                    [](bool on) { DesktopLyrics::setHiddenOnFullscreen(on); }, y, blocked);
         }
 
-        void resetHotkeyRows(float y, bool blocked) {
-            Page::label("恢复默认快捷键", y);
-            if (action("settings#resetHotkeys", "恢复", Icon::REFRESH, y, blocked)) {
-                Hotkeys::restoreDefaults();
-            }
+        void networkRows(float y, bool blocked) {
+            Page::label("境外服务使用系统代理", y);
+            toggle(
+                    "settings#systemProxy", [] { return ProxyHttp::enabled(); },
+                    [](bool on) { ProxyHttp::setEnabled(on); }, y, blocked);
         }
 
         std::string folderText() {
@@ -557,9 +326,8 @@ namespace SettingsScreen {
             return std::string(text.begin(), text.end());
         }
 
-        void folderRows(float y, bool blocked) {
-            const std::string label = "下载位置";
-            Page::label(label, y);
+        void downloadRows(float y, bool blocked) {
+            Page::label("下载位置", y);
             auto folder = std::make_shared<TextBinding>(
                     "settings#folder", [] { return folderText(); },
                     [](const std::string& text) {
@@ -570,9 +338,8 @@ namespace SettingsScreen {
             folder->limit = 260;
             const std::string choose = "选择";
             float chooseW = Page::buttonWidth(choose, Icon::FOLDER_OPEN);
-            float chooseX = Page::controlRight() - chooseW;
-            if (Page::button("settings#chooseFolder", choose, chooseX, y + Page::FIELD_Y, chooseW, false, blocked,
-                             Icon::FOLDER_OPEN, FIELD_H)) {
+            if (Page::button("settings#chooseFolder", choose, Page::controlRight() - chooseW, y + Page::FIELD_Y,
+                             chooseW, false, blocked, Icon::FOLDER_OPEN, FIELD_H)) {
                 FileDialog::openFolder("选择下载位置", [](const std::vector<std::filesystem::path>& folders) {
                     std::u8string text = folders.front().u8string();
                     Config::data()["downloadFolder"] = std::string(text.begin(), text.end());
@@ -580,12 +347,11 @@ namespace SettingsScreen {
                 });
             }
             TextFieldWidget field(folder);
-            float fieldRight = chooseX - 8.0f;
-            float fieldW = std::clamp(fieldRight - afterLabel(label), 0.0f, WIDE_FIELD);
-            float fieldX = fieldRight - fieldW;
-            field.box(fieldX, y + Page::FIELD_Y, fieldW, FIELD_H)
+            float fieldWidth = std::min(WIDE_FIELD, Page::controlRight() - mainX() - chooseW - 112.0f);
+            float fieldX = Page::controlRight() - chooseW - 8.0f - fieldWidth;
+            field.box(fieldX, y + Page::FIELD_Y, fieldWidth, FIELD_H)
                     .radius(7.0f)
-                    .bounds(fieldX, y + Page::FIELD_Y, fieldW, FIELD_H)
+                    .bounds(fieldX, y + Page::FIELD_Y, fieldWidth, FIELD_H)
                     .block(blocked);
             field.paint();
             y += Page::ROW_H;
@@ -601,16 +367,25 @@ namespace SettingsScreen {
                 Config::data()["downloadFolder"] = std::string();
                 Config::save();
             }
-        }
-
-        void fileRows(float y, bool blocked) {
-            const std::string namingLabel = "音乐命名格式";
-            float width = std::clamp(Page::controlRight() - afterLabel(namingLabel), 0.0f, SELECT_W);
-            Page::label("下载音质", y);
-            qualitySelect(true, y, blocked, width);
             y += Page::ROW_H;
 
-            Page::label(namingLabel, y);
+            Page::label("下载音质", y);
+            std::vector<std::pair<int, std::string>> options = {{-1, "跟随播放音质"}};
+            for (const auto& option : qualities()) {
+                options.push_back(option);
+            }
+            select("settings#downloadQuality",
+                   ModeBinding::mapped<int>(
+                           "settings#downloadQuality", [] { return Config::data().value("downloadQuality", -1); },
+                           [](int value) {
+                               Config::data()["downloadQuality"] = value;
+                               Config::save();
+                           },
+                           std::move(options)),
+                   y, blocked);
+            y += Page::ROW_H;
+
+            Page::label("音乐命名格式", y);
             select("settings#downloadNaming",
                    ModeBinding::mapped<Downloads::Naming>(
                            "settings#downloadNaming", [] { return Downloads::naming(); },
@@ -618,7 +393,7 @@ namespace SettingsScreen {
                            {{Downloads::Naming::Title, "歌曲名"},
                             {Downloads::Naming::ArtistTitle, "歌手 - 歌曲名"},
                             {Downloads::Naming::TitleArtist, "歌曲名 - 歌手"}}),
-                   y, blocked, width);
+                   y, blocked);
             y += Page::ROW_H;
 
             Page::label("文件分类", y);
@@ -629,10 +404,10 @@ namespace SettingsScreen {
                            {{Downloads::Grouping::None, "关闭"},
                             {Downloads::Grouping::Artist, "按歌手分"},
                             {Downloads::Grouping::ArtistAlbum, "按歌手和专辑分"}}),
-                   y, blocked, width);
+                   y, blocked);
         }
 
-        void styleRows(float y, bool blocked) {
+        void lookRows(float y, bool blocked) {
             if constexpr (MainWindow::mobile) {
                 Page::label("屏幕方向", y);
                 select("settings#orientation",
@@ -641,103 +416,18 @@ namespace SettingsScreen {
                        y, blocked);
                 y += Page::ROW_H;
             }
-
-            Page::label("界面缩放", y);
-            std::vector<std::pair<int, std::string>> zooms;
-            for (int percent : Appearance::zooms()) {
-                zooms.emplace_back(percent, std::to_string(percent) + "%");
+            Page::label("主题", y);
+            std::vector<std::pair<std::string, std::string>> themes;
+            for (const Appearance::Theme& theme : Appearance::themes()) {
+                themes.emplace_back(theme.key, theme.label);
             }
-            select("settings#zoom",
-                   ModeBinding::mapped<int>(
-                           "settings#zoom", [] { return Appearance::zoom(); },
-                           [](int percent) { Appearance::setZoom(percent); }, std::move(zooms)),
+            select("settings#theme",
+                   ModeBinding::mapped<std::string>(
+                           "settings#theme", [] { return Appearance::theme().key; },
+                           [](std::string key) { Appearance::setTheme(key); }, std::move(themes)),
                    y, blocked);
             y += Page::ROW_H;
 
-            Page::label("播放栏样式", y);
-            select("settings#bar",
-                   ModeBinding::mapped<bool>(
-                           "settings#bar", [] { return PlayerBar::docked(); },
-                           [](bool docked) { PlayerBar::setDocked(docked); },
-                           {{true, "贴在底部"}, {false, "悬浮卡片"}}),
-                   y, blocked);
-            y += Page::ROW_H;
-
-            Page::label("主题字体大小", y);
-            std::vector<std::pair<int, std::string>> scales;
-            for (int percent : {90, 95, 100, 105, 110, 115}) {
-                scales.emplace_back(percent, std::to_string(percent) + "%");
-            }
-            select("settings#themeFontScale",
-                   ModeBinding::mapped<int>(
-                           "settings#themeFontScale",
-                           [] { return (int) std::lround(ThemeFonts::userScale() * 100.0f); },
-                           [](int percent) { ThemeFonts::setUserScale((float) percent / 100.0f); }, std::move(scales)),
-                   y, blocked);
-            y += Page::ROW_H;
-
-            Page::label("动画帧率", y);
-            select("settings#themeFrameCap",
-                   ModeBinding::mapped<int>(
-                           "settings#themeFrameCap", [] { return ThemeRuntime::frameCap(); },
-                           [](int fps) { ThemeRuntime::setFrameCap(fps); },
-                           {{24, "24 FPS"}, {30, "30 FPS"}, {60, "60 FPS"}}),
-                   y, blocked);
-        }
-
-        void themeEffectRows(float y, bool blocked) {
-            Page::label("主题动画", y);
-            toggle(
-                    "settings#themeAnimation", [] { return ThemeRuntime::animationEnabled(); },
-                    [](bool on) { ThemeRuntime::setAnimationEnabled(on); }, y, blocked);
-            y += Page::ROW_H;
-
-            Page::label("自定义着色器", y);
-            if (!ThemeShaders::blocked()) {
-                toggle(
-                        "settings#themeShaders", [] { return ThemeShaders::enabled(); },
-                        [](bool on) { ThemeShaders::setEnabled(on); }, y, blocked);
-                return;
-            }
-            std::string text = "重新启用";
-            float w = Page::buttonWidth(text, Icon::REFRESH);
-            float x = Page::controlRight() - w;
-            std::string note = "已暂停";
-            UiRender::textY(note, x - 12.0f - UiFont::width(note, UiFont::MEDIUM, UiWidgets::TEXT_CONTROL), y,
-                            Page::ROW_H, UiTheme::warningInk(), UiFont::MEDIUM, UiWidgets::TEXT_CONTROL);
-            if (Page::button("settings#shaderUnblock", text, x, y + Page::FIELD_Y, w, false, blocked, Icon::REFRESH,
-                             FIELD_H)) {
-                ThemeShaders::unblock();
-            }
-        }
-
-        void themeToggleRows(float y, bool blocked) {
-            ThemeManager::settingRows("toggle", mainX(), mainW(), y, blocked);
-        }
-
-        void themeSelectRows(float y, bool blocked) {
-            ThemeManager::settingRows("select", mainX(), mainW(), y, blocked);
-        }
-
-        void themeSliderRows(float y, bool blocked) {
-            ThemeManager::settingRows("slider", mainX(), mainW(), y, blocked);
-        }
-
-        void themeColorRows(float y, bool blocked) {
-            ThemeManager::settingRows("color", mainX(), mainW(), y, blocked);
-        }
-
-        struct ThemeRows {
-            const char* type;
-            void (*paint)(float y, bool blocked);
-        };
-
-        const ThemeRows THEME_ROWS[] = {{"select", themeSelectRows},
-                                        {"slider", themeSliderRows},
-                                        {"color", themeColorRows},
-                                        {"toggle", themeToggleRows}};
-
-        void colorRows(float y, bool blocked) {
             Page::label("主题色", y);
             auto accent = Bind::color(
                     "settings#accent", [] { return Appearance::accent(); },
@@ -761,13 +451,33 @@ namespace SettingsScreen {
             UiRender::alphaMul = savedAlpha;
             y += Page::ROW_H;
 
+            Page::label("界面缩放", y);
+            std::vector<std::pair<int, std::string>> zooms;
+            for (int percent : Appearance::zooms()) {
+                zooms.emplace_back(percent, std::to_string(percent) + "%");
+            }
+            select("settings#zoom",
+                   ModeBinding::mapped<int>(
+                           "settings#zoom", [] { return Appearance::zoom(); },
+                           [](int percent) { Appearance::setZoom(percent); }, std::move(zooms)),
+                   y, blocked);
+            y += Page::ROW_H;
+
+            Page::label("播放栏样式", y);
+            select("settings#bar",
+                   ModeBinding::mapped<bool>(
+                           "settings#bar", [] { return PlayerBar::docked(); },
+                           [](bool docked) { PlayerBar::setDocked(docked); },
+                           {{true, "贴在底部"}, {false, "悬浮卡片"}}),
+                   y, blocked);
+            y += Page::ROW_H;
+
             Page::label("播放栏颜色跟随封面", y);
             toggle(
                     "settings#barTint", [] { return PlayerBar::coverTint(); },
                     [](bool on) { PlayerBar::setCoverTint(on); }, y, blocked);
-        }
+            y += Page::ROW_H;
 
-        void windowRows(float y, bool blocked) {
             Page::label("使用系统窗口边框", y);
             toggle(
                     "settings#systemFrame", [] { return Appearance::systemFrame(); },
@@ -778,37 +488,29 @@ namespace SettingsScreen {
             toggle(
                     "settings#rememberWindow", [] { return Appearance::rememberWindow(); },
                     [](bool on) { Appearance::setRememberWindow(on); }, y, blocked);
+            if (!Appearance::traySupported()) {
+                return;
+            }
             y += Page::ROW_H;
 
-            Page::label("隐藏侧栏社区", y);
-            toggle(
-                    "settings#hideSidebarCommunity", [] { return Appearance::hideSidebarCommunity(); },
-                    [](bool on) { Appearance::setHideSidebarCommunity(on); }, y, blocked);
-        }
-
-        void closeRows(float y, bool blocked) {
             Page::label("关闭窗口时", y);
             select("settings#closeAction",
                    ModeBinding::mapped<bool>(
                            "settings#closeAction", [] { return Appearance::closeToTray(); },
-                           [](bool on) { Appearance::setCloseToTray(on); }, {{false, "退出"}, {true, "最小化到托盘"}}),
+                           [](bool on) { Appearance::setCloseToTray(on); },
+                           {{false, "退出"}, {true, "最小化到托盘"}}),
                    y, blocked);
         }
 
-        void appRows(float y, bool blocked) {
-            Page::label("界面音效", y);
-            toggle(
-                    "settings#sounds", [] { return Appearance::uiSounds(); },
-                    [](bool on) { Appearance::setUiSounds(on); }, y, blocked);
+        void aboutRows(float y, bool blocked) {
+            Page::label("名称", y);
+            value(AppInfo::NAME, y);
             y += Page::ROW_H;
 
-            Page::label("境外服务使用系统代理", y);
-            toggle(
-                    "settings#systemProxy", [] { return ProxyHttp::enabled(); },
-                    [](bool on) { ProxyHttp::setEnabled(on); }, y, blocked);
-        }
+            Page::label("版本", y);
+            value(AppInfo::VERSION, y);
+            y += Page::ROW_H;
 
-        void dataRows(float y, bool blocked) {
             Page::label("数据文件夹", y);
             if (action("settings#dataFolder", "打开", Icon::FOLDER_OPEN, y, blocked)) {
                 Platform::open(Paths::dataDirectory());
@@ -818,9 +520,9 @@ namespace SettingsScreen {
             Page::label("软件更新", y);
             using WindowsUpdate::State;
             switch (WindowsUpdate::state()) {
-                case State::Checking: note("软件更新", "正在检查…", y, UiTheme::textSecondary()); break;
-                case State::Downloading: note("软件更新", "正在下载并校验…", y, UiTheme::textSecondary()); break;
-                case State::Restarting: note("软件更新", "正在重启…", y, UiTheme::textSecondary()); break;
+                case State::Checking: value("正在检查…", y); break;
+                case State::Downloading: value("正在下载并校验…", y); break;
+                case State::Restarting: value("正在重启…", y); break;
                 case State::Available:
                     if (action("settings#installUpdate", "安装 " + WindowsUpdate::latestVersion() + " 并重启",
                                Icon::DOWNLOAD, y, blocked)) {
@@ -836,72 +538,26 @@ namespace SettingsScreen {
 #endif
         }
 
-        void hotkeySection(bool covered) {
-            if (!Hotkeys::globalSupported()) {
-                groupPage("settings#hotkeys", covered,
-                          {{"按键", Hotkeys::ACTION_COUNT, hotkeyRows}, {"恢复默认", 1, resetHotkeyRows}});
-                return;
-            }
-            groupPage("settings#hotkeys", covered,
-                      {{"按键", Hotkeys::ACTION_COUNT + 1, hotkeyRows},
-                       {"全局和媒体键", 2, globalHotkeyRows},
-                       {"恢复默认", 1, resetHotkeyRows}});
-        }
-
-        void generalSection(bool covered) {
-            std::vector<Group> groups = {{"声音和网络", 2, appRows}, {"数据", 1, dataRows}};
-#if defined(_WIN32)
-            groups.back().rows++;
-#endif
-            if (Appearance::traySupported()) {
-                groups.insert(groups.begin(), {"窗口", 1, closeRows});
-            }
-            groupPage("settings#general", covered, groups);
-        }
-
-        void lookSection(bool covered) {
-            std::vector<Group> groups = {{"样式", MainWindow::mobile ? 5 : 4, styleRows}, {"颜色", 2, colorRows}};
-            const char* caption = "主题设置";
-            for (const ThemeRows& kind : THEME_ROWS) {
-                int rows = ThemeManager::settingCount(kind.type);
-                if (rows > 0) {
-                    groups.push_back({caption, rows, kind.paint});
-                    caption = nullptr;
-                }
-            }
-            groups.push_back({"主题效果", 2, themeEffectRows});
-            groups.push_back({"窗口和侧栏", 3, windowRows});
-            groupPage("settings#look", covered, groups);
-        }
-
         void drawSection(int section, bool covered) {
             switch (section) {
                 case SECTION_LYRICS:
-                    groupPage("settings#lyrics", covered,
-                              {{"全屏播放器", 2 + (int) LyricsAppearance::effects.size(), lyricsRows},
-                               {"来源和显示", 3, lyricSourceRows},
-                               {"文字", 2, lyricTextRows},
-                               {"字体", 2, lyricFontRows}});
+                    cardPage("settings#lyrics", (int) LyricsAppearance::effects.size() +
+                                    (DesktopLyrics::supported() ? 10 : 5), covered, lyricsRows);
                     break;
-                case SECTION_DESKTOP_LYRICS:
-                    groupPage("settings#desktop", covered,
-                              {{"显示", 3, desktopShowRows}, {"排版", 2, desktopLayoutRows}});
+                case SECTION_DOWNLOADS: cardPage("settings#downloads", 6, covered, downloadRows); break;
+                case SECTION_NETWORK: cardPage("settings#network", 1, covered, networkRows); break;
+                case SECTION_LOOK:
+                    cardPage("settings#look", 7 + (MainWindow::mobile ? 1 : 0) + (Appearance::traySupported() ? 1 : 0),
+                             covered, lookRows);
                     break;
-                case SECTION_DOWNLOADS:
-                    groupPage("settings#downloads", covered, {{"位置", 3, folderRows}, {"文件", 3, fileRows}});
+                case SECTION_ABOUT:
+#if defined(_WIN32)
+                    cardPage("settings#about", 4, covered, aboutRows);
+#else
+                    cardPage("settings#about", 3, covered, aboutRows);
+#endif
                     break;
-                case SECTION_LOOK: lookSection(covered); break;
-                case SECTION_THEMES: ThemeManager::draw(mainX(), mainW(), covered); break;
-                case SECTION_HOTKEYS: hotkeySection(covered); break;
-                case SECTION_GENERAL: generalSection(covered); break;
-                case SECTION_ABOUT: AboutPage::draw(covered); break;
-                default:
-                    groupPage("settings#playback", covered,
-                              {{"音质和设备", 2, outputRows},
-                               {"效果", 3, effectRows},
-                               {"音源", 2, sourceRows},
-                               {"漫游", 1, roamRows}});
-                    break;
+                default: cardPage("settings#playback", 6 + PlayerShortcuts::Count, covered, playbackRows); break;
             }
         }
 
@@ -910,9 +566,7 @@ namespace SettingsScreen {
             if constexpr (MainWindow::mobile) {
                 std::vector<std::pair<int, std::string>> tabs;
                 for (const Tab& tab : TABS) {
-                    if (tab.section != SECTION_DESKTOP_LYRICS || DesktopLyrics::supported()) {
-                        tabs.emplace_back(tab.section, tab.label);
-                    }
+                    tabs.emplace_back(tab.section, tab.label);
                 }
                 auto binding = ModeBinding::mapped<int>("settings#mobileTabs", [] { return sections.page; },
                                                         [](int value) { sections.go(value); }, std::move(tabs));
@@ -921,18 +575,7 @@ namespace SettingsScreen {
                 widget.paint();
                 return;
             }
-            const char* group = nullptr;
             for (const Tab& tab : TABS) {
-                if (tab.section == SECTION_DESKTOP_LYRICS && !DesktopLyrics::supported()) {
-                    continue;
-                }
-                if (tab.group != group) {
-                    y += group != nullptr ? GROUP_GAP : 0.0f;
-                    group = tab.group;
-                    UiRender::textY(group, Page::left() + 10.0f, y + 2.0f, GROUP_H - 2.0f, UiTheme::textMuted(),
-                                    UiFont::MEDIUM, UiWidgets::TEXT_SMALL);
-                    y += GROUP_H + 4.0f;
-                }
                 NavItemWidget item("settings#tab#" + std::to_string(tab.section), Ui::glyph(tab.glyph), tab.label);
                 item.selected(sections.page == tab.section).bounds(Page::left(), y, SIDE_W, NAV_ITEM_H).block(covered);
                 item.paint();
@@ -942,10 +585,6 @@ namespace SettingsScreen {
                 y += NAV_STEP;
             }
         }
-    }
-
-    float contentTop() {
-        return Page::top() + (MainWindow::mobile ? 52.0f : 0.0f);
     }
 
     void draw() {

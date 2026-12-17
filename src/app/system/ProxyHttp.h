@@ -1,7 +1,5 @@
 #pragma once
 
-#include <cstdint>
-#include <functional>
 #include <string>
 
 namespace ProxyHttp {
@@ -18,6 +16,5 @@ namespace ProxyHttp {
     bool enabled();
     void setEnabled(bool on);
     Response get(const std::string& url);
-    Response download(const std::string& url, const std::function<bool(std::uint64_t, std::uint64_t)>& progress);
     std::string describe(const Response& response);
 }

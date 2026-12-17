@@ -2,31 +2,24 @@
 #include "app/system/WindowsUpdate.h"
 #include "ui/imgui/screens/lyrics/DesktopLyrics.h"
 #include "ui/imgui/screens/lyrics/LyricsPage.h"
-#include "ui/imgui/screens/lyrics/LyricFonts.h"
-#include "ui/imgui/screens/lyrics/LyricsExport.h"
+#include "ui/imgui/screens/player/PlayerShortcuts.h"
+#include "ui/imgui/screens/player/WindowsMediaControls.h"
 #include "ui/imgui/screens/shell/Appearance.h"
 #include "ui/imgui/screens/shell/BorderlessWindow.h"
 #include "ui/imgui/screens/shell/Covers.h"
-#include "ui/imgui/screens/shell/Hotkeys.h"
 #include "ui/imgui/screens/shell/Logo.h"
 #include "ui/imgui/screens/shell/SvgIcon.h"
-#include "ui/imgui/screens/player/MiniPlayer.h"
 #include "ui/imgui/screens/shell/MainWindow.h"
 #include "ui/imgui/screens/shell/TaskbarProgress.h"
 #include "ui/imgui/screens/shell/Page.h"
 #include "ui/imgui/screens/theme/ThemeAssets.h"
-#include "ui/imgui/screens/theme/ThemeCatalog.h"
 #include "ui/imgui/screens/theme/ThemeEffects.h"
 #include "ui/imgui/screens/theme/ThemeFonts.h"
-#include "ui/imgui/screens/theme/ThemeImport.h"
 #include "ui/imgui/screens/theme/ThemeRuntime.h"
 #include "ui/imgui/screens/theme/ThemeShaders.h"
 #include "ui/imgui/screens/theme/ThemeSounds.h"
 #include "ui/imgui/theme/ThemeStyle.h"
-#include "app/player/MediaControls.h"
 #include "app/player/Player.h"
-#include "app/music/Checkin.h"
-#include "app/music/Together.h"
 #include "app/system/AppInfo.h"
 #include "app/system/Config.h"
 #include "app/system/Json.h"
@@ -86,23 +79,15 @@ namespace {
         return entry;
     }
 
-    void showTray(HWND hwnd, HICON icon) {
+    void showTray(HWND hwnd) {
+        static HICON icon = (HICON) LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1), IMAGE_ICON,
+                                               GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
         NOTIFYICONDATAW entry = trayEntry(hwnd);
         entry.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
         entry.uCallbackMessage = TRAY_MESSAGE;
-        entry.hIcon = icon != nullptr ? icon : LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1));
+        entry.hIcon = icon != nullptr ? icon : LoadIconW(nullptr, MAKEINTRESOURCEW(32512));
         lstrcpynW(entry.szTip, Text::widen(AppInfo::NAME).c_str(), ARRAYSIZE(entry.szTip));
         trayShown = Shell_NotifyIconW(NIM_ADD, &entry) != FALSE;
-    }
-
-    void recolorTray(HWND hwnd, HICON icon) {
-        if (!trayShown) {
-            return;
-        }
-        NOTIFYICONDATAW entry = trayEntry(hwnd);
-        entry.uFlags = NIF_ICON;
-        entry.hIcon = icon;
-        Shell_NotifyIconW(NIM_MODIFY, &entry);
     }
 
     void hideTray(HWND hwnd) {
@@ -113,84 +98,6 @@ namespace {
         Shell_NotifyIconW(NIM_DELETE, &entry);
         trayShown = false;
     }
-
-    HICON iconOf(int size) {
-        std::vector<unsigned char> rgba = Logo::pixels(size);
-        if (rgba.empty()) {
-            return nullptr;
-        }
-        BITMAPV5HEADER header = {};
-        header.bV5Size = sizeof(header);
-        header.bV5Width = size;
-        header.bV5Height = -size;
-        header.bV5Planes = 1;
-        header.bV5BitCount = 32;
-        header.bV5Compression = BI_BITFIELDS;
-        header.bV5RedMask = 0x00FF0000u;
-        header.bV5GreenMask = 0x0000FF00u;
-        header.bV5BlueMask = 0x000000FFu;
-        header.bV5AlphaMask = 0xFF000000u;
-        void* bits = nullptr;
-        HDC screen = GetDC(nullptr);
-        HBITMAP color = CreateDIBSection(screen, (BITMAPINFO*) &header, DIB_RGB_COLORS, &bits, nullptr, 0);
-        ReleaseDC(nullptr, screen);
-        if (color == nullptr || bits == nullptr) {
-            return nullptr;
-        }
-        auto* out = (unsigned char*) bits;
-        for (size_t i = 0; i < rgba.size(); i += 4) {
-            out[i] = rgba[i + 2];
-            out[i + 1] = rgba[i + 1];
-            out[i + 2] = rgba[i];
-            out[i + 3] = rgba[i + 3];
-        }
-        std::vector<unsigned char> zeros((size_t) ((size + 15) / 16) * 2 * size, 0);
-        HBITMAP mask = CreateBitmap(size, size, 1, 1, zeros.data());
-        ICONINFO info = {TRUE, 0, 0, mask, color};
-        HICON icon = CreateIconIndirect(&info);
-        DeleteObject(color);
-        DeleteObject(mask);
-        return icon;
-    }
-
-    struct WindowIcons {
-        uint32_t accent = 0;
-        HICON big = nullptr;
-        HICON compact = nullptr;
-
-        void follow(BorderlessWindow& window) {
-            uint32_t current = UiTheme::accent() | 0xFF000000u;
-            if (current == accent || (accent != 0 && NewUi::mouseDown)) {
-                return;
-            }
-            accent = current;
-            HICON nextBig = iconOf(GetSystemMetrics(SM_CXICON));
-            HICON nextCompact = iconOf(GetSystemMetrics(SM_CXSMICON));
-            if (nextBig == nullptr || nextCompact == nullptr) {
-                destroy(nextBig);
-                destroy(nextCompact);
-                return;
-            }
-            window.setIcons(nextBig, nextCompact);
-            recolorTray(window.hwnd, nextCompact);
-            release();
-            big = nextBig;
-            compact = nextCompact;
-        }
-
-        void release() {
-            destroy(big);
-            destroy(compact);
-            big = nullptr;
-            compact = nullptr;
-        }
-
-        static void destroy(HICON icon) {
-            if (icon != nullptr) {
-                DestroyIcon(icon);
-            }
-        }
-    };
 
     void reveal(HWND hwnd) {
         if (!IsWindowVisible(hwnd)) {
@@ -298,8 +205,8 @@ namespace {
     void idleUntil(std::chrono::steady_clock::time_point started, double frameMs) {
         double wait = frameMs - sinceMs(started);
         if (wait >= 1.0) {
-            MsgWaitForMultipleObjectsEx(0, nullptr, (DWORD) wait,
-                                        QS_INPUT | QS_POSTMESSAGE | QS_SENDMESSAGE | QS_HOTKEY, MWMO_INPUTAVAILABLE);
+            MsgWaitForMultipleObjectsEx(0, nullptr, (DWORD) wait, QS_INPUT | QS_POSTMESSAGE | QS_SENDMESSAGE,
+                                        MWMO_INPUTAVAILABLE);
         }
     }
 
@@ -432,11 +339,11 @@ namespace ImGuiApp {
         ThemeShaders::startup();
         MainWindow::init();
         Services::start();
+        WindowsMediaControls::start(window.hwnd);
+        PlayerShortcuts::start(window.hwnd);
         TaskbarProgress taskbar(window.hwnd);
         window.imguiContext = ImGui::GetCurrentContext();
         DesktopLyrics::setHost(window.hwnd);
-        Hotkeys::setHost(window.hwnd);
-        MediaControls::start(window.hwnd);
         bool shown = false;
         bool windowLight = false;
         auto lastInput = std::chrono::steady_clock::now();
@@ -454,20 +361,18 @@ namespace ImGuiApp {
         bool restartRequested = false;
         auto pollPlayback = [&]() {
             Services::poll();
+            WindowsMediaControls::poll();
             taskbar.poll();
             if (!restartRequested && WindowsUpdate::state() == WindowsUpdate::State::Restarting) {
                 restartRequested = true;
                 window.close();
             }
         };
-        WindowIcons icons;
-        icons.follow(window);
         UINT taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
         auto lastTray = std::chrono::steady_clock::now() - std::chrono::seconds(10);
         auto stowed = [&]() { return trayShown && Appearance::closeToTray(); };
         auto stow = [&]() {
-            if (Appearance::rememberWindow() && IsWindowVisible(window.hwnd) && !MiniPlayer::active() &&
-                storeWindow(window, scale)) {
+            if (Appearance::rememberWindow() && IsWindowVisible(window.hwnd) && storeWindow(window, scale)) {
                 Config::save();
             }
             ShowWindow(window.hwnd, SW_HIDE);
@@ -490,13 +395,7 @@ namespace ImGuiApp {
                 result = 0;
                 return true;
             }
-            if (msg == WM_HOTKEY) {
-                Hotkeys::message((int) wParam);
-                result = 0;
-                return true;
-            }
             if (msg == WM_TIMER && wParam == TRAY_TIMER) {
-                Hotkeys::poll();
                 Services::poll();
                 result = 0;
                 return true;
@@ -509,76 +408,16 @@ namespace ImGuiApp {
             if (taskbarCreated != 0 && msg == taskbarCreated) {
                 trayShown = false;
             }
-            if (taskbar.handle(msg)) {
+            if (taskbar.handle(msg) || (msg == WM_HOTKEY && PlayerShortcuts::handle((int) wParam))) {
                 result = 0;
                 return true;
             }
             return false;
         };
 
-        bool miniShown = false;
-        bool fullFramed = false;
-        WINDOWPLACEMENT fullPlacement = {sizeof(fullPlacement)};
-        auto applyMini = [&]() {
-            int miniW = pixels(MiniPlayer::WIDTH, scale);
-            int miniH = pixels(MiniPlayer::height(), scale);
-            RECT bounds = {};
-            GetWindowRect(window.hwnd, &bounds);
-            if (MiniPlayer::active()) {
-                POINT at = {bounds.left, bounds.top};
-                if (!miniShown) {
-                    miniShown = true;
-                    if (Appearance::rememberWindow() && IsWindowVisible(window.hwnd) && storeWindow(window, scale)) {
-                        Config::save();
-                    }
-                    fullPlacement.length = sizeof(fullPlacement);
-                    GetWindowPlacement(window.hwnd, &fullPlacement);
-                    fullFramed = window.framed;
-                    if (IsZoomed(window.hwnd) || IsIconic(window.hwnd)) {
-                        ShowWindow(window.hwnd, SW_RESTORE);
-                    }
-                    window.resizable = false;
-                    window.setFramed(false);
-                    MONITORINFO monitor = {sizeof(monitor)};
-                    GetMonitorInfoW(MonitorFromWindow(window.hwnd, MONITOR_DEFAULTTONEAREST), &monitor);
-                    const nlohmann::json& doc = Config::data();
-                    int margin = pixels(24.0f, scale);
-                    at.x = Json::integer(doc, "miniX", monitor.rcWork.right - miniW - margin);
-                    at.y = Json::integer(doc, "miniY", monitor.rcWork.bottom - miniH - margin);
-                }
-                MONITORINFO monitor = {sizeof(monitor)};
-                POINT middle = {at.x + miniW / 2, at.y + miniH / 2};
-                GetMonitorInfoW(MonitorFromPoint(middle, MONITOR_DEFAULTTONEAREST), &monitor);
-                const RECT& area = monitor.rcWork;
-                at.x = std::clamp((int) at.x, (int) area.left, std::max((int) area.left, (int) area.right - miniW));
-                at.y = std::clamp((int) at.y, (int) area.top, std::max((int) area.top, (int) area.bottom - miniH));
-                window.setMinimumSize(miniW, miniH);
-                window.place(at.x, at.y, miniW, miniH);
-                SetWindowPos(window.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-                return;
-            }
-            if (!miniShown) {
-                return;
-            }
-            miniShown = false;
-            Config::data()["miniX"] = (int) bounds.left;
-            Config::data()["miniY"] = (int) bounds.top;
-            Config::save();
-            SetWindowPos(window.hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-            window.resizable = true;
-            window.setFramed(fullFramed);
-            window.setMinimumSize(pixels(MainWindow::MIN_WIDTH, scale), pixels(MainWindow::MIN_HEIGHT, scale));
-            fullPlacement.length = sizeof(fullPlacement);
-            if (fullPlacement.showCmd != SW_SHOWMAXIMIZED) {
-                fullPlacement.showCmd = SW_SHOWNORMAL;
-            }
-            SetWindowPlacement(window.hwnd, &fullPlacement);
-        };
-
         auto frame = [&]() {
             pace();
             ThemeRuntime::commit();
-            LyricFonts::sync();
             ThemeFonts::sync();
             ThemeSounds::sync();
             window.setCornerRadius((int) std::lround(ThemeStyle::current().windowRadius));
@@ -587,12 +426,8 @@ namespace ImGuiApp {
                 float layoutW = window.width / scale;
                 float layoutH = window.height / scale;
                 scale = next;
-                if (MiniPlayer::active()) {
-                    MiniPlayer::refresh();
-                } else {
-                    window.setMinimumSize(pixels(MainWindow::MIN_WIDTH, scale), pixels(MainWindow::MIN_HEIGHT, scale));
-                }
-                if (!MiniPlayer::active() && !window.maximized()) {
+                window.setMinimumSize(pixels(MainWindow::MIN_WIDTH, scale), pixels(MainWindow::MIN_HEIGHT, scale));
+                if (!window.maximized()) {
                     window.resize(pixels(std::max(MainWindow::MIN_WIDTH, layoutW), scale),
                                   pixels(std::max(MainWindow::MIN_HEIGHT, layoutH), scale));
                 }
@@ -611,17 +446,14 @@ namespace ImGuiApp {
             }
             pollPlayback();
             ThemeAssets::poll();
-            ThemeImport::poll();
-            ThemeCatalog::poll();
-            Checkin::poll();
             Covers::poll();
             ThemeShaders::frame();
             ThemeEffects::frame();
             DesktopLyrics::frame(dpiScale);
-            LyricsExport::frame(false);
             UiRender::uiScale = scale / (float) UiRender::guiScale();
             UiRender::begin(ImGui::GetForegroundDrawList());
             NewUi::render(MainWindow::draw);
+            PlayerShortcuts::frame();
             Page::forgetHidden();
             UiRender::end();
             if (NewUi::caretFrame == NewUi::frameCounter) {
@@ -639,7 +471,6 @@ namespace ImGuiApp {
             if (window.preparingResize()) {
                 return;
             }
-            icons.follow(window);
             if (!shown) {
                 shown = true;
                 window.show(startMaximized);
@@ -664,11 +495,8 @@ namespace ImGuiApp {
                     window.close();
                 }
             }
-            if (MiniPlayer::takeChange()) {
-                applyMini();
-            }
             if (Appearance::rememberWindow() && IsWindowVisible(window.hwnd) && !window.sizing() &&
-                !MiniPlayer::active() && storeWindow(window, scale)) {
+                storeWindow(window, scale)) {
                 Config::save();
             }
         };
@@ -684,18 +512,17 @@ namespace ImGuiApp {
             }
             modalWidth = window.width;
             modalHeight = window.height;
-            Hotkeys::poll();
             frame();
             lastModal = std::chrono::steady_clock::now();
         };
         window.onClose = [&]() {
-            if (Appearance::rememberWindow() && IsWindowVisible(window.hwnd) && !MiniPlayer::active()) {
+            if (Appearance::rememberWindow() && IsWindowVisible(window.hwnd)) {
                 storeWindow(window, scale);
             }
+            PlayerShortcuts::stop();
             taskbar.stop();
+            WindowsMediaControls::stop();
             hideTray(window.hwnd);
-            Hotkeys::setHost(nullptr);
-            MediaControls::stop();
             DestroyWindow(window.hwnd);
         };
 
@@ -706,7 +533,6 @@ namespace ImGuiApp {
             ImGui::NewFrame();
             pollPlayback();
             DesktopLyrics::frame(dpiScale);
-            LyricsExport::frame(true);
             ImGui::EndFrame();
         };
         auto nextMain = std::chrono::steady_clock::now();
@@ -714,18 +540,6 @@ namespace ImGuiApp {
 
         while (window.pumpMessages()) {
             auto started = std::chrono::steady_clock::now();
-            Hotkeys::poll();
-            if (Hotkeys::takeWindowRequest()) {
-                bool front =
-                        IsWindowVisible(window.hwnd) && !window.minimized() && GetForegroundWindow() == window.hwnd;
-                if (!front) {
-                    reveal(window.hwnd);
-                } else if (stowed()) {
-                    stow();
-                } else {
-                    window.minimize();
-                }
-            }
             if (Appearance::closeToTray() != trayShown) {
                 if (trayShown) {
                     hideTray(window.hwnd);
@@ -734,21 +548,19 @@ namespace ImGuiApp {
                     }
                 } else if (sinceMs(lastTray) >= TRAY_RETRY_MS) {
                     lastTray = started;
-                    showTray(window.hwnd, icons.compact);
+                    showTray(window.hwnd);
                 }
             }
             if (window.minimized() || (shown && !IsWindowVisible(window.hwnd))) {
+                PlayerShortcuts::frame();
                 if (!released) {
                     released = true;
                     releaseMemory();
                 }
-                bool exporting = LyricsExport::running();
-                if (exporting ||
-                    (DesktopLyrics::enabled() && (DesktopLyrics::busy() || sinceMs(lastOverlay) >= IDLE_FRAME_MS))) {
+                if (DesktopLyrics::enabled() && (DesktopLyrics::busy() || sinceMs(lastOverlay) >= IDLE_FRAME_MS)) {
                     lastOverlay = started;
                     lightFrame();
-                    if (exporting || DesktopLyrics::busy()) {
-                        sleepUntil(started, frameMs);
+                    if (DesktopLyrics::busy()) {
                         continue;
                     }
                 } else {
@@ -758,7 +570,7 @@ namespace ImGuiApp {
                 continue;
             }
             bool waiting = GImGui != nullptr && GImGui->InputEventsQueue.Size > 0;
-            if (!waiting && started < nextMain && (DesktopLyrics::busy() || LyricsExport::running())) {
+            if (!waiting && started < nextMain && DesktopLyrics::busy()) {
                 lightFrame();
                 continue;
             }
@@ -795,9 +607,10 @@ namespace ImGuiApp {
             nextMain = started +
                     std::chrono::duration_cast<std::chrono::steady_clock::duration>(
                                std::chrono::duration<double, std::milli>(mainGap));
-            if (full || DesktopLyrics::busy() || LyricsExport::running()) {
-                sleepUntil(started, frameMs);
-            } else if (themeMs > 0.0) {
+            if (full || DesktopLyrics::busy()) {
+                continue;
+            }
+            if (themeMs > 0.0) {
                 sleepUntil(started, std::max(frameMs, themeMs));
             } else {
                 sleepUntil(started, BACKGROUND_FRAME_MS);
@@ -810,28 +623,24 @@ namespace ImGuiApp {
         window.onModalFrame = nullptr;
         window.onClose = nullptr;
         window.onMessage = nullptr;
+        PlayerShortcuts::stop();
         taskbar.stop();
+        WindowsMediaControls::stop();
         Config::save();
 
-        LyricsExport::shutdown();
         DesktopLyrics::shutdown();
         UiImages::shutdown();
         Covers::shutdown();
         LyricsPage::shutdown();
         Logo::shutdown();
         SvgIcon::shutdown();
-        ThemeImport::shutdown();
-        ThemeCatalog::shutdown();
         ThemeAssets::shutdown();
         ThemeShaders::shutdown();
-        MediaControls::stop();
-        Together::shutdown();
         Services::stop();
         ImGui_ImplOpenGL3_Shutdown();
         ImGui_ImplWin32_Shutdown();
         ImGui::DestroyContext();
         window.destroy();
-        icons.release();
         return 0;
     }
 }

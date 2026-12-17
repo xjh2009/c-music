@@ -1,6 +1,4 @@
 #include "app/music/Account.h"
-#include "app/music/Checkin.h"
-#include "app/music/Profile.h"
 #include "app/music/Library.h"
 #include "app/music/Login.h"
 #include "app/music/MusicApi.h"
@@ -11,11 +9,6 @@
 
 #include <algorithm>
 #include <utility>
-#include "app/system/Platform.h"
-
-#include <core/crypto/crypto.hpp>
-
-#include <chrono>
 
 namespace Account {
     namespace {
@@ -23,13 +16,11 @@ namespace Account {
         constexpr auto ACTIVE = "activeAccount";
         constexpr auto IMPORTED = "sessionImported";
         constexpr auto UID = "publicUserId";
-        using Clock = std::chrono::steady_clock;
 
         SavedProfile current;
         std::vector<SavedProfile> saved;
         bool checking = false;
         unsigned revision = 0;
-        Clock::time_point refreshAt;
 
         std::int64_t idOf(const nlohmann::json& value, const char* key) {
             auto field = value.find(key);
@@ -64,12 +55,8 @@ namespace Account {
             ++revision;
             checking = false;
             current = std::move(value);
-            Checkin::clear();
-            ::Profile::clear();
-            refreshAt = {};
             Library::clear();
             if (current.profile.userId > 0) {
-                refreshMembership();
                 Library::refresh();
             }
         }
@@ -108,31 +95,6 @@ namespace Account {
                         }
                     });
         }
-
-        Membership membershipOf(const b_music_base_ncm::VipInfoResult& info) {
-            if (info.now <= 0) {
-                return Membership::Unknown;
-            }
-            auto active = [&info](const b_music_base_ncm::VipPackageInfo& entry) {
-                return entry.expire_time && *entry.expire_time > info.now;
-            };
-            if (active(info.redplus)) {
-                return Membership::Svip;
-            }
-            if (active(info.associator)) {
-                return Membership::Vip;
-            }
-            return active(info.music_package) ? Membership::Package : Membership::Free;
-        }
-
-        std::int64_t expireOf(const b_music_base_ncm::VipInfoResult& info, Membership membership) {
-            switch (membership) {
-                case Membership::Svip: return info.redplus.expire_time.value_or(0);
-                case Membership::Vip: return info.associator.expire_time.value_or(0);
-                case Membership::Package: return info.music_package.expire_time.value_or(0);
-                default: return 0;
-            }
-        }
     }
 
     bool signedIn() { return current.profile.userId > 0 && !current.publicOnly && !checking; }
@@ -140,66 +102,6 @@ namespace Account {
     bool restoring() { return checking; }
     const Profile& profile() { return current.profile; }
     const std::vector<SavedProfile>& profiles() { return saved; }
-
-    void refreshMembership() {
-        if (!signedIn() || Clock::now() < refreshAt) {
-            return;
-        }
-        refreshAt = Clock::time_point::max();
-        MusicApi::request<b_music_base_ncm::VipInfoResult>(
-                [](MusicApi::Client& client) { return client.get_vip_info(); },
-                [session = MusicApi::sessionId()](MusicApi::Result<b_music_base_ncm::VipInfoResult> result) {
-                    if (session != MusicApi::sessionId() || !signedIn()) {
-                        return;
-                    }
-                    current.profile.membership = Membership::Unknown;
-                    current.profile.vipLevel = 0;
-                    current.profile.membershipExpire = 0;
-                    refreshAt = Clock::now() + std::chrono::seconds(5);
-                    if (result && result->code == 200 && result->user_id == current.profile.userId) {
-                        current.profile.membership = membershipOf(*result);
-                        current.profile.vipLevel = std::max(0, result->red_vip_level);
-                        current.profile.membershipExpire = expireOf(*result, current.profile.membership);
-                        if (current.profile.membership != Membership::Unknown) {
-                            refreshAt = Clock::now() + std::chrono::minutes(5);
-                        }
-                    }
-                });
-    }
-
-    void openWeb(const std::string& path) {
-        const std::string plain = "https://music.163.com" + path;
-        if (!signedIn() || !MusicApi::ready()) {
-            Platform::openUrl(plain);
-            return;
-        }
-        MusicApi::request<std::string>(
-                [](MusicApi::Client& client) { return client.get_sso_login_token(); },
-                [path, plain, session = MusicApi::sessionId()](MusicApi::Result<std::string> result) {
-                    if (!result || session != MusicApi::sessionId() || !signedIn()) {
-                        Platform::openUrl(plain);
-                        return;
-                    }
-                    using b_music_base_ncm::crypto::url_encode;
-                    Platform::openUrl("https://music.163.com/sso/login?token=" + url_encode(*result) +
-                                      "&uid=" + std::to_string(current.profile.userId) + "&url=" + url_encode(path) +
-                                      "&forceReplaceLogin=true");
-                });
-    }
-
-    void updateProfile(const std::string& nickname, const std::string& avatar) {
-        if (!nickname.empty()) {
-            current.profile.nickname = nickname;
-        }
-        if (!avatar.empty()) {
-            current.profile.avatar = avatar;
-        }
-        auto entry = find(current.profile.userId, current.publicOnly);
-        if (entry != saved.end()) {
-            *entry = current;
-            persist();
-        }
-    }
 
     void start() {
         if (!MusicApi::ready()) {
@@ -303,9 +205,6 @@ namespace Account {
         } else {
             ++revision;
             current = std::move(selected);
-            Checkin::clear();
-            ::Profile::clear();
-            refreshAt = {};
             Library::clear();
             verify(current.imported);
         }
@@ -313,7 +212,6 @@ namespace Account {
     }
 
     void signIn(const b_music_base_ncm::LoginProfile& login, bool imported) {
-        checking = false;
         if (MusicApi::saveSession(sessionKey(login.user_id()))) {
             Store::remove("Session");
         } else {
