@@ -7,7 +7,7 @@
 #include "app/system/Notices.h"
 #include "ui/imgui/screens/account/AccountPage.h"
 #include "ui/imgui/screens/account/LoginDialog.h"
-#include "ui/imgui/screens/search/RecognitionDialog.h"
+#include "ui/imgui/screens/search/RecognizeDialog.h"
 #include "ui/imgui/screens/search/SearchOverlay.h"
 #include "ui/imgui/screens/search/SearchPage.h"
 #include "ui/imgui/screens/playlist/PlaylistPage.h"
@@ -466,7 +466,7 @@ namespace MainWindow {
                 ::Page::tooltip("听歌识曲", cell.x, cell.y, cell.box, cell.box);
             }
             if (NewUi::click(cell.x, cell.y, cell.box, cell.box)) {
-                RecognitionDialog::open();
+                RecognizeDialog::open();
             }
         }
 

@@ -1,5 +1,5 @@
 #include "ui/imgui/screens/search/SearchOverlay.h"
-#include "ui/imgui/screens/search/RecognitionDialog.h"
+#include "ui/imgui/screens/search/RecognizeDialog.h"
 #include "app/system/Notices.h"
 #include "app/system/Config.h"
 #include "app/music/MusicApi.h"
@@ -654,7 +654,7 @@ namespace SearchOverlay {
 
             if (opened && recognize) {
                 close();
-                RecognitionDialog::open();
+                RecognizeDialog::open();
             } else if (opened && (closing || ImGui::IsKeyPressed(ImGuiKey_Escape, false))) {
                 close();
             }
